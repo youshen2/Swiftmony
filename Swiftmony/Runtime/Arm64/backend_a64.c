@@ -38,14 +38,17 @@ static const u8 pool[] = { 23, 9, 10, 11, 12, 13, 14, 15 };
 #define OFF_NZCV   ((s32)offsetof(CPU, nzcv))
 #define OFF_ICOUNT ((s32)offsetof(CPU, icount))
 
-/* A memory miss or taken guard needs the allocator state at the branch.
+/* A memory miss, FP fallback or taken guard needs the allocator state at the branch.
  * Only the side path writes the dirty values to their homes. */
 typedef struct {
     const IROp *op;
     u8 *branch;
     const u8 *resume;
-    s64 lo;
-    int count, fl;           /* zero count denotes a guard */
+    union {
+        s64 lo;              /* lowest displacement of a memory run */
+        u8 *mode_guard;      /* optional FP rounding-mode check */
+    };
+    int count, fl;           /* number of memory operations */
     s8 v2h[VREG_N], vv2h[32];
     u8 dirty[VREG_N], vdirty[32];
 } DeferredExit;
@@ -654,7 +657,7 @@ static void second_way(Emit *e, u8 *miss, int write) {
     ei(e, 0xb4000000u | (((u32)(delta >> 2) & 0x7ffffu) << 5)); /* cbz x0, access */
 }
 
-static void defer_exit(BE *be, u8 *branch, const IROp *op, int count, s64 lo) {
+static DeferredExit *defer_exit(BE *be, u8 *branch, const IROp *op, int count, s64 lo) {
     DeferredExit *m = be->next_exit++;
     m->branch = branch;
     m->resume = be->e->rx;
@@ -666,6 +669,7 @@ static void defer_exit(BE *be, u8 *branch, const IROp *op, int count, s64 lo) {
     memcpy(m->dirty, be->dirty, sizeof m->dirty);
     memcpy(m->vv2h, be->vv2h, sizeof m->vv2h);
     memcpy(m->vdirty, be->vdirty, sizeof m->vdirty);
+    return m;
 }
 
 /* Native load opcodes encode both extension and result width. */
@@ -774,14 +778,18 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
     be->fl = FL_MEM;
 }
 
-/* The helper expects the address in x1. A fused run preserves it across
- * successive calls in program order. */
+static void emit_vop_exit(BE *be, const DeferredExit *m);
+
 static void emit_deferred_exit(BE *be, const DeferredExit *m) {
     Emit *e = be->e;
     memcpy(be->v2h, m->v2h, sizeof m->v2h);
     memcpy(be->dirty, m->dirty, sizeof m->dirty);
     memcpy(be->vv2h, m->vv2h, sizeof m->vv2h);
     memcpy(be->vdirty, m->vdirty, sizeof m->vdirty);
+    if (m->op->op == IRO_VOP) {
+        emit_vop_exit(be, m);
+        return;
+    }
     if (!m->count) {
         fwd_here(e, m->branch);
         be->fl = m->fl;
@@ -790,6 +798,7 @@ static void emit_deferred_exit(BE *be, const DeferredExit *m) {
         exit_stub(be, m->op->imm, m->op->icnt);
         return;
     }
+    /* A fused run preserves the address in x1 across successive calls. */
     second_way(e, m->branch, m->op->op == IRO_ST || m->op->op == IRO_STV);
     if (!m->lo) ei(e, enc_mov(1, 1, be->v2h[m->op->a]));
     slow_store_dirty(be);
@@ -1005,20 +1014,18 @@ static void vop_dst(BE *be, unsigned scratch, unsigned vn) {
     ei(be->e, enc_vmov16((unsigned)vra_def(be, vn), scratch));
 }
 
-/* NaN-result fallback for the self-counting scalar-FP classes (VC_F2 arith,
- * VC_F3): a NaN result means NaN inputs or an invalid operation — cases
- * where the result bits depend on the compiler's operand ordering in the
- * interpreter — so discard and re-run the insn via jit_exec1 (which counts
- * the insn and handles events). Mirrors emit_atomic's slow path. */
-/* res >= 0: the slow arm converges with the interpreter's committed
- * c->v[rd] reloaded into host v`res`, so a post-merge vop_dst commits the
- * same value on both paths. slow2 is an optional second entry (a pre-op
- * gate like the FRINTX/I rounding-mode check). */
-static void vop_slowpath2(BE *be, const IROp *o, u8 *slow, u8 *slow2, int res) {
+/* Re-run NaN results and non-default rounding modes in the interpreter.
+ * Both paths count the instruction and converge with the result in v2.
+ * Keep the register save/restore off the straight-line arithmetic path. */
+static void vop_slowpath(BE *be, const IROp *o, u8 *slow, u8 *mode_guard) {
+    defer_exit(be, slow, o, 0, 0)->mode_guard = mode_guard;
+}
+
+static void emit_vop_exit(BE *be, const DeferredExit *m) {
+    const IROp *o = m->op;
     Emit *e = be->e;
-    u8 *done = b_fwd(e);
-    fwd_here(e, slow);
-    fwd_here(e, slow2);
+    fwd_here(e, m->branch);
+    fwd_here(e, m->mode_guard);
     slow_store_dirty(be);
     ei(e, enc_mov(1, 0, 28));                    /* jit_exec1(c, pc, insn) */
     guest_address(be, 1, o->imm2pc);
@@ -1030,12 +1037,8 @@ static void vop_slowpath2(BE *be, const IROp *o, u8 *slow, u8 *slow2, int res) {
     exit_plain(be, o->icnt);
     fwd_here(e, ok);
     slow_reload_clobbered(be);
-    if (res >= 0)
-        ei(e, enc_ldq((unsigned)res, 28, (unsigned)OFF_V((u32)o->imm & 31)));
-    fwd_here(e, done);
-}
-static void vop_slowpath(BE *be, const IROp *o, u8 *slow, int res) {
-    vop_slowpath2(be, o, slow, NULL, res);
+    ei(e, enc_ldq(2, 28, (unsigned)OFF_V((u32)o->imm & 31)));
+    b_to(e, m->resume);
 }
 
 #define OFF_FPCR ((s32)offsetof(CPU, fpcr))
@@ -1066,7 +1069,7 @@ static void vop_nan_tail(BE *be, const IROp *o, unsigned rd, int Q,
     ei(e, 0xB100041Fu | (16u << 5));                 /* cmn x16, #1 */
     u8 *slow = bcond_fwd(e, 1);                      /* b.ne: NaN lane */
     icount_add(be, 1);
-    vop_slowpath2(be, o, slow, slow2, 2);
+    vop_slowpath(be, o, slow, slow2);
     vop_dst(be, 2, rd);
 }
 /* FCMEQ v16, v2, v2 words for the tail: S/D by sz, and the half form. */
@@ -1082,7 +1085,7 @@ static void vop_nan_tail_sc(BE *be, const IROp *o, unsigned rd, u32 ftype,
     ei(e, 0x1E202008u | (ftype << 22) | (2u << 16) | (2u << 5));
     u8 *slow = bcond_fwd(e, 6);                      /* b.vs: NaN result */
     icount_add(be, 1);
-    vop_slowpath2(be, o, slow, slow2, 2);
+    vop_slowpath(be, o, slow, slow2);
     vop_dst(be, 2, rd);
 }
 
@@ -1188,7 +1191,7 @@ static void emit_vop(BE *be, const IROp *o) {
             ei(e, 0xB100041Fu | (16u << 5));          /* cmn x16, #1 */
             u8 *slow = bcond_fwd(e, 1);               /* b.ne: NaN lane */
             icount_add(be, 1);
-            vop_slowpath(be, o, slow, 2);
+            vop_slowpath(be, o, slow, NULL);
             vop_dst(be, 2, rd);
             break;
         }
@@ -1261,7 +1264,7 @@ static void emit_vop(BE *be, const IROp *o) {
                 slow = bcond_fwd(e, 1);                  /* b.ne: NaN lane */
             }
             icount_add(be, 1);
-            vop_slowpath(be, o, slow, 2);
+            vop_slowpath(be, o, slow, NULL);
             vop_dst(be, 2, rd);
             break;
         }
@@ -1285,7 +1288,7 @@ static void emit_vop(BE *be, const IROp *o) {
             ei(e, 0x1EE02008u | (2u << 5));              /* fcmp h2, #0 : NaN? */
             u8 *slow = bcond_fwd(e, 6);                  /* b.vs */
             icount_add(be, 1);
-            vop_slowpath(be, o, slow, 2);
+            vop_slowpath(be, o, slow, NULL);
             vop_dst(be, 2, rd);
             break;
         }
@@ -1301,7 +1304,7 @@ static void emit_vop(BE *be, const IROp *o) {
             ei(e, 0x1EE02008u | (2u << 5));              /* fcmp h2, #0 : NaN? */
             u8 *slow = bcond_fwd(e, 6);
             icount_add(be, 1);
-            vop_slowpath(be, o, slow, 2);
+            vop_slowpath(be, o, slow, NULL);
             vop_dst(be, 2, rd);
             break;
         }
@@ -1325,7 +1328,7 @@ static void emit_vop(BE *be, const IROp *o) {
             u8 *slow = bcond_fwd(e, 6);
             ei(e, 0x1E63C000u | (2u << 5) | 2);          /* fcvt h2, d2 */
             icount_add(be, 1);
-            vop_slowpath(be, o, slow, 2);
+            vop_slowpath(be, o, slow, NULL);
             vop_dst(be, 2, rd);
             break;
         }
@@ -1345,7 +1348,7 @@ static void emit_vop(BE *be, const IROp *o) {
             ei(e, 0xB100041Fu | (16u << 5));             /* cmn x16, #1 */
             u8 *slow = bcond_fwd(e, 1);                  /* b.ne: NaN lane */
             icount_add(be, 1);
-            vop_slowpath(be, o, slow, 2);
+            vop_slowpath(be, o, slow, NULL);
             vop_dst(be, 2, rd);
             break;
         }
@@ -1547,7 +1550,7 @@ static void emit_vop(BE *be, const IROp *o) {
                 u8 *slow = bcond_fwd(e, 8);                      /* b.hi: NaN */
                 ei(e, (insn & ~((0x1Fu << 5) | 0x1Fu)) | (0u << 5) | 2);
                 icount_add(be, 1);
-                vop_slowpath2(be, o, slow, NULL, 2);
+                vop_slowpath(be, o, slow, NULL);
                 vop_dst(be, 2, rd);
                 break;
             }
