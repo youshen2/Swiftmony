@@ -3,6 +3,7 @@
 // the guest, even for SOCK_RAW. They never open a host packet socket.
 #include "Ethernet.hpp"
 #include "../Kernel/Process.hpp"
+#include <iomanip>
 #include <sys/ioctl.h>
 
 using Bytes = File::Bytes;
@@ -23,7 +24,34 @@ Ethernet::Ethernet(Scratch &scratch) {
         scratch.putText(path + "/carrier", "1\n");
         scratch.putText(path + "/ifindex", wan ? "2\n" : "1\n");
         scratch.putText(path + "/uevent", "INTERFACE=" + name + "\nIFINDEX=" + (wan ? "2\n" : "1\n"));
+        scratch.nodes[path + "/statistics"] = {S_IFDIR | 0555, {}};
+        for (auto field : {"rx_packets", "rx_bytes", "tx_packets", "tx_bytes"}) {
+            auto &node = scratch.nodes[path + "/statistics/" + field];
+            node.mode = S_IFREG | 0444;
+            node.control = true;
+        }
     }
+}
+
+std::string Ethernet::statistic(const std::string &path) const {
+    if (path.find("/lo/") != path.npos)
+        return "0\n";
+    const auto &counter = path.find("/rx_") != path.npos ? rx : tx;
+    return std::to_string(path.ends_with("_bytes") ? counter.bytes : counter.packets) + "\n";
+}
+
+std::string Ethernet::devices(const Ethernet *ethernet) {
+    std::ostringstream out;
+    out << "Inter-|   Receive                                                |  Transmit\n"
+           " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
+    auto row = [&](const char *name, Traffic rx, Traffic tx) {
+        out << std::setw(6) << name << ": " << rx.bytes << ' ' << rx.packets << " 0 0 0 0 0 0 "
+            << tx.bytes << ' ' << tx.packets << " 0 0 0 0 0 0\n";
+    };
+    row("lo", {}, {});
+    if (ethernet)
+        row("eth0", ethernet->rx, ethernet->tx);
+    return out.str();
 }
 
 namespace {
@@ -225,6 +253,8 @@ int Ethernet::packet(Endpoint &socket, const Bytes &data) {
         memcpy(result.data() + 18, b + 8, 10);
     } else
         return int(data.size());
+    // Count each reply once, even when several packet sockets see it.
+    rx.add(result.size() + offset);
     struct LinkAddress {
         u16 family, protocol;
         int index;

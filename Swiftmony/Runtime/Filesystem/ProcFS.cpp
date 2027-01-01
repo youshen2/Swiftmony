@@ -1,4 +1,5 @@
 #include "../Kernel/Process.hpp"
+#include "../Network/Ethernet.hpp"
 #include <charconv>
 #include <iomanip>
 
@@ -22,6 +23,8 @@ struct Target {
     std::string entry;
 };
 Target target(Process &p, const std::string &path) {
+    if (path == "/proc/net" || path.starts_with("/proc/net/"))
+        return {&p, path.substr(6)};
     auto pos = path.find('/', 6);
     auto id = path.substr(6, pos - 6);
     auto rest = pos == path.npos ? "" : path.substr(pos + 1);
@@ -130,14 +133,18 @@ File Process::procFile(const std::string &path, bool follow) {
     }
     if (path == "/proc/self" && !follow)
         return text(std::to_string(pid), S_IFLNK | 0777);
+    if (path == "/proc/net" && !follow)
+        return text("self/net", S_IFLNK | 0777);
     if (path == "/proc/thread-self" && !follow)
         return text(std::to_string(pid) + "/task/" + std::to_string(tid), S_IFLNK | 0777);
     auto [t, name] = target(*this, path);
     canonical = "/proc/" + std::to_string(t->tid);
     if (!name.empty())
         canonical += "/" + name;
-    if (name.empty() || name == "fd" || name == "task" || name == "attr" || name == "ns")
+    if (name.empty() || name == "fd" || name == "task" || name == "attr" || name == "ns" || name == "net")
         return text("", S_IFDIR | 0555);
+    if (name == "net/dev")
+        return text(Ethernet::devices(t->network ? nullptr : kernel->ethernet.get()));
     if (name == "ns/mnt")
         return text("mnt:[" + std::to_string(t->mounts->id) + "]", follow ? S_IFREG | 0444 : S_IFLNK | 0777);
     if (name == "mounts")
@@ -256,7 +263,7 @@ std::vector<File> Process::listProc(const std::string &path) {
     auto add = [&](const std::string &name) { entries.push_back(procFile(path + "/" + name, false)); };
     if (path == "/proc") {
         for (auto name : {"self", "thread-self", "mounts", "cmdline", "filesystems", "version", "uptime",
-                          "cpuinfo", "sys"})
+                          "cpuinfo", "sys", "net"})
             add(name);
         for (auto &[id, task] : kernel->tasks)
             if (task->pid == id)
@@ -275,8 +282,10 @@ std::vector<File> Process::listProc(const std::string &path) {
             add(std::to_string(fd));
     } else if (entry.empty()) {
         for (auto name : {"task", "fd", "attr", "ns", "exe", "root", "cwd", "cmdline", "stat", "status",
-                          "maps", "comm", "oom_score_adj", "environ"})
+                          "maps", "comm", "oom_score_adj", "environ", "net"})
             add(name);
+    } else if (entry == "net") {
+        add("dev");
     } else if (entry == "ns") {
         add("mnt");
     } else if (entry == "attr") {

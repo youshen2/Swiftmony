@@ -32,8 +32,15 @@ template <class T> void attribute(Bytes &dest, uint16_t kind, const T &value) {
     dest.resize((dest.size() + 3) & ~size_t(3));
 }
 
-Bytes linkInfo(bool up) {
+void statistics(Bytes &body, Ethernet::Traffic rx, Ethernet::Traffic tx) {
+    // Linux rtnl_link_stats and rtnl_link_stats64 have the same field order.
+    attribute(body, 7, std::array<uint32_t, 24>{uint32_t(rx.packets), uint32_t(tx.packets),
+                                               uint32_t(rx.bytes), uint32_t(tx.bytes)});
+    attribute(body, 23, std::array<uint64_t, 24>{rx.packets, tx.packets, rx.bytes, tx.bytes});
+}
+Bytes linkInfo(const Ethernet &net) {
     Bytes body;
+    bool up = net.up;
     append(body, Link{0, 0, 1, 2, up ? Ethernet::flags : 0x1002, 0xffffffff});
     attribute(body, 3, "eth0");
     attribute(body, 4, 1500u);
@@ -41,6 +48,7 @@ Bytes linkInfo(bool up) {
     attribute(body, 2, Ethernet::MAC{255, 255, 255, 255, 255, 255});
     attribute(body, 16, uint8_t(up ? 6 : 2));
     attribute(body, 33, uint8_t(up));
+    statistics(body, net.rx, net.tx);
     return body;
 }
 Bytes ipInfo() {
@@ -82,7 +90,7 @@ void Ethernet::link(bool active) {
     bool changed = up != active;
     up = active;
     if (changed || up)
-        notify(1, 16, linkInfo(up));
+        notify(1, 16, linkInfo(*this));
     if (!active)
         address(false);
 }
@@ -126,10 +134,11 @@ int Endpoint::route(const Bytes &query, Ethernet *ethernet) {
         attribute(body, 4, 65536u);
         attribute(body, 1, std::array<uint8_t, 6>{});
         attribute(body, 16, uint8_t{0});
+        statistics(body, {}, {});
         if (filter.index != 2)
             reply(16, body);
         if (ethernet && filter.index != 1)
-            reply(16, linkInfo(ethernet->up));
+            reply(16, linkInfo(*ethernet));
     } else if (request.type == 22 && dump) { // RTM_GETADDR
         auto address = [&](uint8_t af, uint8_t prefix, const auto &ip) {
             if (family && family != af)

@@ -706,7 +706,9 @@ s64 Process::filesCall() {
             return -21;
         auto read = [&](u64 dest, u64 count, u64 offset) -> u64 {
             if (d.control && !offset) {
-                auto data = readControl(d.file.path);
+                auto data = kernel->ethernet && d.file.path.starts_with("/sys/devices/virtual/net/")
+                                ? kernel->ethernet->statistic(d.file.path)
+                                : readControl(d.file.path);
                 d.bytes = std::make_shared<Storage>(File::Bytes(data.begin(), data.end()));
             }
             if (S_ISCHR(d.file.mode) && d.file.path != "/dev/zero" && d.file.path != "/dev/random" &&

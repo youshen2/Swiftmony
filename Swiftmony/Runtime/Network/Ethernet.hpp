@@ -15,6 +15,16 @@ struct Ethernet {
     static constexpr uint32_t flags = 0x11043; // UP, BROADCAST, RUNNING, MULTICAST, LOWER_UP
     explicit Ethernet(Scratch &scratch);
     bool up = true, assigned = false;
+    struct Traffic {
+        uint64_t packets = 0, bytes = 0;
+        void add(size_t size) {
+            ++packets;
+            bytes += size;
+        }
+    };
+    Traffic rx, tx;
+    std::string statistic(const std::string &path) const;
+    static std::string devices(const Ethernet *ethernet);
     uint16_t nextPort = 49152;
     std::vector<std::weak_ptr<Endpoint>> listeners, packetSockets;
     void notify(uint32_t group, uint16_t type, const File::Bytes &body);

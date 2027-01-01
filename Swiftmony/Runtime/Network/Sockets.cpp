@@ -427,7 +427,10 @@ s64 Process::transferSocket(const GuestHandle &h) {
                     return -14;
                 done += v.length;
             }
-            return s.internet->transmit(*this, s, bytes, msg.name, msg.nameLength, nonblock);
+            auto sent = s.internet->transmit(*this, s, bytes, msg.name, msg.nameLength, nonblock);
+            if (sent >= 0 && wait == Wait::None)
+                kernel->ethernet->tx.add(sent);
+            return sent;
         }
         if (s.messages.empty()) {
             auto result = s.internet->receive(*this, s, total, nonblock);

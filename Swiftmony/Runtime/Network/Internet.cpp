@@ -161,7 +161,9 @@ int64_t pending(Process &p, bool nonblock, u64 timeout) {
     waitForIO(p);
     return p.suspend(Process::Wait::IO, timeout);
 }
-void queue(Endpoint &s, std::string name, Bytes response) {
+void queue(Ethernet &net, Endpoint &s, std::string name, Bytes response) {
+    // Account at ingress so MSG_PEEK and partial reads never count twice.
+    net.rx.add(response.size());
     Packet packet;
     packet.source = std::move(name);
     packet.data = std::move(response);
@@ -224,7 +226,7 @@ int InternetSocket::ready(Process &p, Endpoint &s) {
             ++it;
             continue;
         }
-        queue(s, std::move(request->source), std::move(request->reply));
+        queue(*p.kernel->ethernet, s, std::move(request->source), std::move(request->reply));
         it = resolving.erase(it);
     }
     int ready = s.messages.empty() ? 0 : 1;
@@ -450,7 +452,7 @@ int64_t InternetSocket::transmit(Process &p, Endpoint &s, const Bytes &data, uin
         if (dest.port == 67 && (dest.ip == Ethernet::gateway || dest.ip == IP{255, 255, 255, 255})) {
             auto response = net.dhcp(data, 0);
             if (!response.empty())
-                queue(s, addressOf(family, Ethernet::gateway, 67), std::move(response));
+                queue(net, s, addressOf(family, Ethernet::gateway, 67), std::move(response));
             return data.size();
         }
         if (!net.up)
@@ -518,6 +520,6 @@ int64_t InternetSocket::receive(Process &p, Endpoint &s, size_t count, bool nonb
         return 0;
     }
     data.resize(bytes);
-    queue(s, remote, std::move(data));
+    queue(*p.kernel->ethernet, s, remote, std::move(data));
     return 0;
 }
