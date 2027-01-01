@@ -16,6 +16,8 @@ struct StartupView: View {
     @State private var showKeyboard = false
     @State private var confirmStop = false
     @State private var fullScreen = false
+    @State private var showPerformance = false
+    @State private var rates = GuestRates()
 
     private var immersive: Bool {
         fullScreen && task != nil && state.hasContent && !state.saving && !state.restoring
@@ -29,6 +31,9 @@ struct StartupView: View {
                 GuestDisplay(frame: frame, device: machine)
                     .background(.black)
                     .defersSystemGestures(on: immersive ? [.horizontal, .bottom] : [])
+                    .overlay {
+                        if showPerformance { PerformanceOverlay(rates: rates) }
+                    }
                     .overlay(alignment: .trailing) {
                         if immersive { controls }
                     }
@@ -98,8 +103,16 @@ struct StartupView: View {
             if task != nil { await machine?.observeBattery() }
         }
         .task(id: task != nil && phase == .active) {
+            var previous = state
+            var start = ProcessInfo.processInfo.systemUptime
             while !Task.isCancelled && task != nil && phase == .active {
                 refresh()
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - start >= 1 {
+                    rates = GuestRates(from: previous, to: state, seconds: now - start)
+                    previous = state
+                    start = now
+                }
                 let watching = (state.hasContent || showBlankDisplay) && !showStatus && !showLog
                 try? await Task.sleep(for: .milliseconds(watching ? 33 : 250))
             }
@@ -117,6 +130,7 @@ struct StartupView: View {
         Menu {
             Button("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left") { fullScreen = false }
             keyboardButton
+            Toggle("性能悬浮窗", systemImage: "waveform.path.ecg", isOn: $showPerformance)
             Button("运行状态", systemImage: "gauge.with.dots.needle.50percent") { showStatus = true }
             Divider()
             Button("返回", systemImage: "chevron.backward") { machine?.key(158) }
@@ -187,6 +201,16 @@ struct StartupView: View {
             }
             Section {
                 LabeledContent("ARM64 执行方式", value: state.jit ? "JIT" : "解释器")
+                if task != nil {
+                    if state.hasContent { Toggle("性能悬浮窗", isOn: $showPerformance) }
+                    LabeledContent("合成帧率", value: rates.frameRate)
+                    LabeledContent("指令执行速度", value: rates.speed)
+                    LabeledContent("虚拟内存用量", value: rates.memory)
+                    if state.addressAssigned {
+                        LabeledContent("接收速率", value: rates.download)
+                        LabeledContent("发送速率", value: rates.upload)
+                    }
+                }
                 LabeledContent("进程", value: state.processes.formatted())
                 LabeledContent("线程", value: state.threads.formatted())
                 LabeledContent("Binder 事务", value: state.transactions.formatted())
@@ -250,6 +274,7 @@ struct StartupView: View {
         showBlankDisplay = false
         showKeyboard = false
         fullScreen = false
+        rates = GuestRates()
         message = nil
         state = SMState()
         device.pause(phase != .active)

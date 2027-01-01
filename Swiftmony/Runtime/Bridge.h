@@ -13,7 +13,7 @@ typedef void (^SMLog)(const char *text);
 typedef struct SMDevice SMDevice;
 typedef struct {
     uint64_t instructions, transactions, frames, rxBytes, txBytes;
-    uint32_t processes, threads, packagesOpened, verifiedFiles;
+    uint32_t processes, threads, packagesOpened, verifiedFiles, usedKiB;
     uint8_t ipv4[4];
     bool linkUp, addressAssigned;
     bool jit, restoring, saving;
