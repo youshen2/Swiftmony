@@ -15,7 +15,7 @@ u64 timerClock(Process &p, const GuestTimer &timer) {
         auto it = p.kernel->tasks.find(timer.thread ? timer.thread : p.tid);
         return it == p.kernel->tasks.end() ? 0 : Machine::nanoseconds(it->second->cpu.icount);
     }
-    return p.kernel->clock(timer.clock);
+    return timer.relative ? p.now() : p.kernel->clock(timer.clock);
 }
 } // namespace
 
@@ -84,7 +84,9 @@ s64 Process::timerCall() {
         return -22;
     timer.interval = request.interval.tv_sec * second + request.interval.tv_nsec * unit;
     auto duration = request.value.tv_sec * second + request.value.tv_nsec * unit;
-    timer.expiry = duration && (legacy || !(x[1] & 1)) ? time + duration : duration;
+    // A relative CLOCK_REALTIME interval must survive a calendar correction.
+    timer.relative = legacy || !(x[1] & 1);
+    timer.expiry = duration && timer.relative ? timerClock(*this, timer) + duration : duration;
     timer.overrun = 0;
     return 0;
 }

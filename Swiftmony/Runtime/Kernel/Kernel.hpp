@@ -33,6 +33,7 @@ struct GuestTimer {
     int clock = 1, signal = 14, thread = 0;
     u64 value = 0, expiry = 0, interval = 0;
     int overrun = 0;
+    bool relative = false;
 };
 struct Group {
     int parent = 0, pgid = 1, sid = 1;

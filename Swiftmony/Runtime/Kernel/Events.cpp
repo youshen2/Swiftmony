@@ -71,10 +71,11 @@ int Process::ready(const GuestHandle &h) {
         auto &e = *h->events;
         if (h->file.path == "timerfd") {
             if (e.expiry) {
-                if (e.expiry <= now())
+                if (e.expiry <= (e.wallTimer ? kernel->clock(0) : now()))
                     return In;
-                if (!wakeTime || wakeTime > e.expiry)
-                    wakeTime = e.expiry;
+                auto &wake = e.wallTimer ? wallDeadline : wakeTime;
+                if (!wake || wake > e.expiry)
+                    wake = e.expiry;
             }
             return 0;
         }
@@ -120,6 +121,8 @@ s64 Process::eventCall() {
             return make("eventfd", (int)x[1], e);
         }
         e->clock = (int)x[0];
+        if (e->clock != 0 && e->clock != 1 && e->clock != 7 && e->clock != 8 && e->clock != 9)
+            return -22;
         return make("timerfd", (int)x[1], e);
     }
     if (nr == 74 && fd == -1) {
@@ -184,7 +187,9 @@ s64 Process::eventCall() {
         return fd;
     }
     if (nr == 86 || nr == 87) {
-        auto value = now();
+        if (h->file.path != "timerfd")
+            return -22;
+        auto value = e.wallTimer ? kernel->clock(0) : now();
         Interval old{Time::from(e.interval), Time::from(e.expiry > value ? e.expiry - value : 0)};
         if (nr == 87)
             put(x[1], &old, sizeof old);
@@ -194,13 +199,10 @@ s64 Process::eventCall() {
             auto t = get<Interval>(x[2]);
             e.interval = t.interval.nanos();
             e.expiry = t.initial.nanos();
-            if (e.expiry) {
-                auto origin = kernel->clock(e.clock);
-                if (x[1] & 1)
-                    e.expiry = value + (e.expiry > origin ? e.expiry - origin : 0);
-                else
-                    e.expiry += value;
-            }
+            e.wallTimer = (x[1] & 1) && Kernel::wallClock(e.clock);
+            if (e.expiry && !(x[1] & 1))
+                e.expiry += now();
+            ++kernel->revision;
         }
         return 0;
     }
@@ -222,7 +224,8 @@ s64 Process::eventCall() {
             return (h->flags & 0x800) ? -11 : suspend(Wait::IO);
         u64 value;
         if (h->file.path == "timerfd") {
-            value = e.interval ? 1 + (now() - e.expiry) / e.interval : 1;
+            auto time = e.wallTimer ? kernel->clock(0) : now();
+            value = e.interval ? 1 + (time - e.expiry) / e.interval : 1;
             e.expiry = e.interval ? e.expiry + value * e.interval : 0;
         } else if (h->file.path == "signalfd") {
             if (x[2] < 128)

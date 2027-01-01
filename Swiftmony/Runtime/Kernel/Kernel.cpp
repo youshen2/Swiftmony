@@ -45,14 +45,14 @@ void Process::finishWait(s64 result) {
     }
     cpu.x[0] = result;
     wait = Wait::None;
-    deadline = wakeTime = 0;
+    deadline = wakeTime = wallDeadline = 0;
     futex = {};
     waitRevision = 0;
 }
 
 void Process::dispatch() {
     wait = Wait::None;
-    wakeTime = 0;
+    wakeTime = wallDeadline = 0;
     auto nr = cpu.x[8];
     s64 result;
     try {
@@ -194,6 +194,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
         }
         bool active = false, haveExit = false;
         u64 next = now() + 10000000;
+        u64 wall = clock(0), nextWall = UINT64_MAX;
         int lastId = tasks.rbegin()->first;
         for (auto &[tid, ptr] : tasks) {
             if (tid > lastId)
@@ -212,7 +213,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     p.deliverSignal();
                 if (!p.exited && p.wait != Process::Wait::None) {
                     bool changed = p.waitRevision != revision;
-                    if (p.timeout()) {
+                    if (p.timeout() || (p.wallDeadline && p.wallDeadline <= wall)) {
                         if (p.wait == Process::Wait::Futex)
                             p.finishWait(-110);
                         else if (p.wait == Process::Wait::Timer)
@@ -247,6 +248,8 @@ void Kernel::run(std::unique_ptr<Process> root) {
                 for (auto expiry : {p.deadline, p.wakeTime})
                     if (expiry && next > expiry)
                         next = expiry;
+                if (p.wallDeadline)
+                    nextWall = std::min(nextWall, p.wallDeadline);
             } catch (const std::exception &e) {
                 activeCPU = nullptr;
                 if (p.pid == 1)
@@ -266,7 +269,10 @@ void Kernel::run(std::unique_ptr<Process> root) {
             if (!find(1))
                 break;
         } else if (!active && next > now()) {
-            auto wait = std::chrono::nanoseconds(next - now());
+            wall = clock(0);
+            if (nextWall <= wall)
+                continue;
+            auto wait = std::chrono::nanoseconds(std::min(next - now(), nextWall - wall));
             std::this_thread::sleep_for(wait);
             elapsed += wait.count();
         }

@@ -29,7 +29,7 @@ struct Process : Machine {
     u64 now() const { return kernel->now(); }
     enum class Wait { None, IO, Timer, Child, Futex, Signal, Binder };
     Wait wait = Wait::None;
-    u64 deadline = 0, wakeTime = 0;
+    u64 deadline = 0, wakeTime = 0, wallDeadline = 0;
     bool timeout() const { return deadline && now() >= deadline; }
     s64 suspend(Wait reason, u64 duration = 0) {
         if (!deadline && duration)

@@ -46,7 +46,7 @@ s64 Process::cloneTask() {
     child->inheritedNice = 20;
     child->pending = 0;
     child->signals.clear();
-    child->deadline = child->wakeTime = 0;
+    child->deadline = child->wakeTime = child->wallDeadline = 0;
     child->clearTid = (flags & 0x200000) ? childTid : 0;
     if (stack)
         child->cpu.sp_el[0] = stack;
@@ -268,10 +268,14 @@ s64 Process::futexCall() {
         if (ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000 || ts.tv_sec < 0)
             return -22;
         duration = (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;
-        u64 origin = op == 0 ? 0 : kernel->clock(op == 6 || (x[1] & 256) ? 0 : 1);
+        bool wall = op != 0 && (op == 6 || (x[1] & 256));
+        u64 origin = op == 0 ? 0 : wall ? kernel->clock(0) : now();
         if (duration <= origin)
             return -110;
-        duration -= origin;
+        if (wall)
+            wallDeadline = std::exchange(duration, 0);
+        else
+            duration -= origin;
     }
     futexMask = op == 9 ? (u32)x[5] : ~0u;
     if (!futexMask)
@@ -575,7 +579,14 @@ s64 Process::timeCall() {
             kernel->realtimeOffset = (s64)ns - (s64)clock_gettime_nsec_np(CLOCK_REALTIME);
             return 0;
         }
-        u64 origin = nr == 115 && (x[1] & 1) ? kernel->clock((int)x[0]) : 0;
+        bool absolute = nr == 115 && (x[1] & 1);
+        if (absolute && Kernel::wallClock((int)x[0])) {
+            if (ns <= kernel->clock(0))
+                return 0;
+            wallDeadline = ns;
+            return suspend(Wait::Timer);
+        }
+        u64 origin = absolute ? kernel->clock((int)x[0]) : 0;
         return ns > origin ? suspend(Wait::Timer, ns - origin) : 0;
     }
     u64 time = nr == 114 ? 1 : kernel->clock(nr == 169 ? 0 : (int)x[0]);
