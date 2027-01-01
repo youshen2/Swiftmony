@@ -42,6 +42,7 @@ typedef struct JitEnv {
     const u8 *save_pc_rx;
     const u8 *epilogue_rx;
     const u8 *svc_rx;
+    const u8 *near_rx;
     const u8 *chain_rx;
 } JitEnv;
 

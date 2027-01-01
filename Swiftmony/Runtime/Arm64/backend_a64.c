@@ -429,6 +429,14 @@ static void guest_address(BE *be, unsigned rd, u64 address) {
     }
 }
 
+/* Give distant calls and indirect branches their own prediction site.
+ * The shared lookup returns a checked host address in x17 on hits only. */
+static void chain_at_site(BE *be) {
+    Emit *e = be->e;
+    ei(e, enc_b(be->env->chain_rx - e->rx) | 0x80000000u);
+    ei(e, enc_br(17));
+}
+
 static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
     Emit *e = be->e;
     icount_add(be, icnt);
@@ -455,7 +463,12 @@ static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
         fwd_here(e, miss);
     }
     guest_address(be, 16, target_pc);
-    b_to(e, local ? be->env->save_pc_rx : be->env->chain_rx);
+    if (local)
+        b_to(e, be->env->save_pc_rx);
+    else if (target_pc - be->b->pc + GUEST_PAGE_SIZE <= 2 * GUEST_PAGE_SIZE)
+        b_to(e, be->env->near_rx);  /* no extra return in short cross-page loops */
+    else
+        chain_at_site(be);
 }
 
 static void exit_plain(BE *be, u32 icnt) {
@@ -463,7 +476,7 @@ static void exit_plain(BE *be, u32 icnt) {
     b_to(be->e, be->env->epilogue_rx);
 }
 
-static void emit_chain(Emit *e);
+static void emit_chain(Emit *e, int return_target);
 
 void be_emit_thunks(Emit *e, JitEnv *env) {
     /* Generated code uses callee-saved x19-x28; the thunk must save
@@ -487,8 +500,12 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     ei(e, enc_ldr(3, REG_LIMIT, 27, (unsigned)offsetof(JitEnv, limit)));
     ei(e, enc_br(1));                             /* br x1                  */
 
+    env->near_rx = e->rx;
+    emit_chain(e, 0);
+    u8 *save = b_fwd(e);
     env->chain_rx = e->rx;
-    emit_chain(e);
+    emit_chain(e, 1);
+    fwd_here(e, save);
     env->save_pc_rx = e->rx;
     ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
     env->epilogue_rx = e->rx;
@@ -567,7 +584,7 @@ static u32 enc_cmp(unsigned rn, unsigned rm) { return 0xEB000000u | (rm << 16) |
 /* Cross-page branches and returns. Only trusted page tables hold native
  * code offsets. Keep the PC in x16 until a miss needs the regular execute check.
  * Each block rechecks the quantum, including those entered from here. */
-static void emit_chain(Emit *e) {
+static void emit_chain(Emit *e, int return_target) {
     _Static_assert((A64_DTLB_ENTRIES & (A64_DTLB_ENTRIES - 1)) == 0 && sizeof(CodePage) == 32,
                    "code table indexing");
     ei(e, enc_ubfm(1, 1, 16, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
@@ -587,7 +604,7 @@ static void emit_chain(Emit *e) {
     u8 *stale = bcond_fwd(e, 1);
     u8 *cold = cbz_fwd(e, 0, 2);
     ei(e, enc_addr(17, REG_CODE, 2));
-    ei(e, enc_br(17));
+    ei(e, return_target ? 0xD65F03C0u : enc_br(17));
     fwd_here(e, cold);
     fwd_here(e, stale);
     fwd_here(e, empty);
@@ -2287,7 +2304,7 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             int ha = ra_use(be, o->a);
             ei(e, enc_mov(1, 16, (unsigned)ha));
             icount_add(be, o->icnt);
-            b_to(e, be->env->chain_rx);
+            chain_at_site(be);
             break;
         }
         case IRO_LD: case IRO_ST: {
