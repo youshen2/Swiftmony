@@ -119,6 +119,18 @@ struct StartupView: View {
                 if state.lockScreen { milestone("锁屏已就绪", ready: state.lockScreen) }
                 milestone("桌面报告就绪", ready: state.launcher)
             }
+            if networkEnabled {
+                Section("虚拟以太网") {
+                    LabeledContent("eth0", value: !state.linkUp ? "未连接" : state.addressAssigned ? "已连接" : "正在获取地址")
+                    if state.linkUp && state.addressAssigned {
+                        let ip = state.ipv4
+                        LabeledContent("IPv4 地址", value: "\(ip.0).\(ip.1).\(ip.2).\(ip.3)")
+                    }
+                    LabeledContent("已接收", value: Int64(clamping: state.rxBytes).bytes)
+                    LabeledContent("已发送", value: Int64(clamping: state.txBytes).bytes)
+                }
+                .monospacedDigit()
+            }
             Section {
                 LabeledContent("ARM64 执行方式", value: state.jit ? "JIT" : "解释器")
                 LabeledContent("进程", value: state.processes.formatted())

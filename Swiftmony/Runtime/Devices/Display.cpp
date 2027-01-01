@@ -1,6 +1,7 @@
 #include "../Kernel/Process.hpp"
 #include "Display.hpp"
 #include "../Kernel/Binder.hpp"
+#include "../Network/Ethernet.hpp"
 #include "PixelFormat.hpp"
 
 SMDevice *sm_device_create() { return new SMDevice(); }
@@ -44,6 +45,13 @@ void SMDevice::update(const Kernel &kernel) {
     state.threads = (u32)kernel.tasks.size();
     state.packagesOpened = (u32)kernel.packagesOpened.size();
     state.verifiedFiles = kernel.verifiedFiles;
+    if (auto &link = kernel.ethernet) {
+        state.linkUp = link->up;
+        state.addressAssigned = link->assigned;
+        std::copy(Ethernet::ip.begin(), Ethernet::ip.end(), state.ipv4);
+        state.rxBytes = link->rx.bytes;
+        state.txBytes = link->tx.bytes;
+    }
     state.jit = kernel.nativeBlocks.enabled();
     state.parameters = kernel.parameters;
     state.manager = kernel.binders[0] && kernel.binders[0]->manager;
