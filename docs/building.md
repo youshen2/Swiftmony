@@ -16,6 +16,18 @@ xcodebuild -project Swiftmony.xcodeproj -scheme Swiftmony \
   -configuration Release -destination 'generic/platform=iOS Simulator' build
 ```
 
+## Enable Metal in Simulator
+
+On Apple silicon, run this once from the project root, then reopen the project and select **Release**.
+
+```sh
+python3 scripts/install-angle.py
+```
+
+The script installs [ANGLE 2.1.28252](https://github.com/EdgeFirstAI/angle-package/releases/tag/v2.1.28252) and its matching headers under `build/angle`. It checks SHA-256 hashes and verifies the simulator frameworks before enabling them. Xcode embeds these frameworks only for iOS Simulator. The guest still renders GLES 3 commands at 720 × 1560. ANGLE runs them through Metal and transfers the result through a pixel buffer.
+
+For a clean checkout or a physical device, Xcode uses the built-in OpenGL ES implementation. To switch back in Simulator, delete `build/angle/Enabled.xcconfig`, reopen Xcode and choose **Product → Clean Build Folder** before rebuilding.
+
 ## Start a container
 
 Open a container and select **启动系统** (Start system). To allow public internet access, turn on **允许系统联网** before starting. Networking is off by default. When enabled, the firmware and its apps can send device identifiers and diagnostics. The virtual Ethernet adapter filters local addresses. DNS uses the system resolver, falling back to Cloudflare DNS over HTTPS when only benchmark addresses in `198.18.0.0/15` are returned.

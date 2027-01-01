@@ -34,7 +34,7 @@ Swiftmony is an experimental iOS port of [Droidmony](https://github.com/NarYuki/
 
 The [ARM64 runtime](Swiftmony/Runtime/Arm64) loads user-space programs from read-only system images. It interprets instructions and uses JIT compilation when iOS permits it. The [virtual kernel](Swiftmony/Runtime/Kernel) handles Linux system calls, schedules processes and threads, manages memory, and routes Binder transactions.
 
-[Guest drivers](Drivers) connect HarmonyOS to [iOS display, video and input services](Swiftmony/Runtime/Devices). The HarmonyOS compositor produces each frame. SwiftUI presents it and sends touch events back to the guest.
+[Guest drivers](Drivers) connect HarmonyOS to [iOS display, video and input services](Swiftmony/Runtime/Devices). The HarmonyOS compositor produces each frame. Core Animation presents it and UIKit forwards touches. On Apple silicon Macs, [enable Metal in Simulator](docs/building.md#enable-metal-in-simulator) to run the guest's GLES commands on the GPU.
 
 ## Credits and license
 

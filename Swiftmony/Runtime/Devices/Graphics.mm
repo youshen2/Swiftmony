@@ -1,4 +1,4 @@
-// Offscreen rendering only. The app presents the composer's RGBA output using SwiftUI.
+// Offscreen rendering only. The app presents the composer's RGBA output through Core Animation.
 #include "../Kernel/Process.hpp"
 #include "Display.hpp"
 #include "PixelFormat.hpp"
@@ -13,6 +13,9 @@
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
 #include <OpenGL/gl3ext.h>
+#elif defined(SWIFTMONY_ANGLE)
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
 #else
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/ES3/gl.h>
@@ -72,6 +75,33 @@ struct ImageGroup {
     std::map<GLuint, ImportedImage> textures;
     u64 frame = 1;
 };
+#if defined(SWIFTMONY_ANGLE)
+// The simulator's GLES implementation uses a software rasterizer. ANGLE
+// exposes the same GLES 3 commands on a shared Metal display.
+struct MetalDisplay {
+    EGLDisplay handle = EGL_NO_DISPLAY;
+    EGLConfig config = nullptr;
+    MetalDisplay() {
+        constexpr EGLenum platformAngle = 0x3202;
+        constexpr EGLAttrib platformType = 0x3203, typeMetal = 0x3489;
+        constexpr EGLAttrib backend[] = {platformType, typeMetal, EGL_NONE};
+        auto d = eglGetPlatformDisplay(platformAngle, nullptr, backend);
+        if (!d || !eglInitialize(d, nullptr, nullptr))
+            return;
+        handle = d;
+        constexpr EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                                    EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+        EGLint count;
+        if (!eglChooseConfig(d, attrs, &config, 1, &count) || !count)
+            config = nullptr;
+    }
+    ~MetalDisplay() {
+        if (handle)
+            eglTerminate(handle);
+    }
+};
+#endif
+
 struct Context {
 #if TARGET_OS_OSX
     CGLContextObj native = nullptr;
@@ -94,6 +124,24 @@ struct Context {
     }
     bool activate() {
         return native && (native == CGLGetCurrentContext() || CGLSetCurrentContext(native) == kCGLNoError);
+    }
+#elif defined(SWIFTMONY_ANGLE)
+    EGLDisplay display = EGL_NO_DISPLAY;
+    EGLContext native = EGL_NO_CONTEXT;
+    GLuint pack = 0;
+    size_t packSize = 0;
+    bool create(Context *shared) {
+        static MetalDisplay gpu;
+        if (!gpu.config)
+            return false;
+        display = gpu.handle;
+        constexpr EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+        native = eglCreateContext(display, gpu.config, shared ? shared->native : EGL_NO_CONTEXT, attrs);
+        return activate();
+    }
+    bool activate() {
+        return native && (eglGetCurrentContext() == native ||
+                          eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, native));
     }
 #else
     EAGLContext *native = nil;
@@ -120,8 +168,13 @@ struct Context {
     std::map<GLuint, GLsync> syncs;
     GLenum error = 0;
     ~Context() {
-        if (!activate())
+        if (!activate()) {
+#if defined(SWIFTMONY_ANGLE)
+            if (native)
+                eglDestroyContext(display, native);
+#endif
             return;
+        }
         for (auto &[_, s] : surfaces)
             s.release();
         for (auto &[_, sync] : syncs)
@@ -129,6 +182,11 @@ struct Context {
 #if TARGET_OS_OSX
         CGLSetCurrentContext(nullptr);
         CGLReleaseContext(native);
+#elif defined(SWIFTMONY_ANGLE)
+        if (pack)
+            glDeleteBuffers(1, &pack);
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(display, native);
 #else
         [EAGLContext setCurrentContext:nil];
 #endif
@@ -225,22 +283,43 @@ bool Context::swap(Process &p, u64 surface, Image image) {
         return false;
     GLint old = integer(GL_READ_FRAMEBUFFER_BINDING);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo);
-    std::vector<panel::Color> pixels(size_t(w) * h);
-    {
-        PixelState packing(true);
-        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    PixelState packing(true);
+#if defined(SWIFTMONY_ANGLE)
+    // Read the whole surface into one GPU buffer before copying the flipped rows.
+    if (!pack)
+        glGenBuffers(1, &pack);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, pack);
+    size_t bytes = size_t(w) * h * sizeof(panel::Color);
+    if (bytes > packSize) {
+        glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
+        packSize = bytes;
     }
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, old);
+    auto pixels = static_cast<const panel::Color *>(
+        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
+    if (!pixels)
+        return false;
+#else
+    std::vector<panel::Color> buffer(size_t(w) * h);
+    auto pixels = buffer.data();
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, old);
+#endif
     int stride = output.pixelBytes;
     for (int y = 0; y < h; ++y) {
         auto row = dest + size_t(y) * image.stride;
-        auto src = pixels.data() + size_t(h - y - 1) * w;
+        auto src = pixels + size_t(h - y - 1) * w;
         if (image.format == 11 || image.format == 12)
             memcpy(row, src, w * 4);
         else
             for (int x = 0; x < w; ++x)
                 panel::encodePixel(row + x * stride, image.format, src[x]);
     }
+#if defined(SWIFTMONY_ANGLE)
+    if (!glUnmapBuffer(GL_PIXEL_PACK_BUFFER))
+        return false;
+#endif
     ++images->frame;
     dirtyImages = !images->textures.empty();
     return true;

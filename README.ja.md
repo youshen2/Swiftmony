@@ -34,7 +34,7 @@ Swiftmony は [Droidmony](https://github.com/NarYuki/Droidmony) を iOS に移�
 
 [ARM64 ランタイム](Swiftmony/Runtime/Arm64) が読み取り専用のシステムイメージからユーザー空間のプログラムを読み込みます。命令はインタープリタで実行し、iOS が許可する環境では JIT コンパイルも使います。[仮想カーネル](Swiftmony/Runtime/Kernel) は Linux のシステムコール、プロセスとスレッドのスケジューリング、メモリ管理、Binder によるプロセス間通信を担います。
 
-[ゲスト側のドライバ](Drivers) が HarmonyOS と [iOS 側の画面・動画・入力処理](Swiftmony/Runtime/Devices) をつなぎます。SwiftUI は HarmonyOS が合成したフレームを表示し、タッチイベントをゲストに転送します。
+[ゲスト側のドライバ](Drivers) が HarmonyOS と [iOS 側の画面・動画・入力処理](Swiftmony/Runtime/Devices) をつなぎます。Core Animation が HarmonyOS の合成したフレームを表示し、UIKit がタッチイベントをゲストに転送します。Apple シリコン搭載の Mac では、[シミュレータで Metal を有効にする](docs/building.md#enable-metal-in-simulator)と、ゲストの GLES コマンドを GPU で実行できます。
 
 ## 謝辞とライセンス
 

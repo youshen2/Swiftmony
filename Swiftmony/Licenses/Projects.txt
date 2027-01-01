@@ -26,6 +26,12 @@ include Apple Clang and ARM intrinsics, a guest memory interface, cooperative
 instruction deadlines, page-local translation, checked cross-page chaining,
 shared predecode caching and Apple JIT write callbacks.
 
+ANGLE by The ANGLE Project Authors
+https://github.com/google/angle/tree/c053bf85793bbb83016b1196d04e5df3594b9bcc
+Optional Metal backend for Simulator. The simulator frameworks are packaged by
+EdgeFirstAI at https://github.com/EdgeFirstAI/angle-package/releases/tag/v2.1.28252.
+The accelerated build includes the BSD license in ANGLE-LICENSE.txt.
+
 OpenHarmony
 https://github.com/openharmony
 The guest images use code and interfaces from security_huks, drivers_peripheral,

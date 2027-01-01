@@ -1,0 +1,2 @@
+SM_ANGLE = NO
+#include? "build/angle/Enabled.xcconfig"

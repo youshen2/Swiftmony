@@ -34,7 +34,7 @@ Swiftmony 是 [Droidmony](https://github.com/NarYuki/Droidmony) 的实验性 iOS
 
 [ARM64 运行时](Swiftmony/Runtime/Arm64) 从只读分区镜像加载程序，支持指令解释执行，在 iOS 允许时自动启用 JIT 编译。[虚拟内核](Swiftmony/Runtime/Kernel) 处理 Linux 系统调用、进程与线程调度、内存管理和 Binder 通信。
 
-[鸿蒙侧驱动](Drivers) 把显示、视频和输入设备接入 [iOS 端实现](Swiftmony/Runtime/Devices)。鸿蒙的显示合成器生成每一帧画面，SwiftUI 负责呈现画面并将触摸事件传回鸿蒙。
+[鸿蒙侧驱动](Drivers) 把显示、视频和输入设备接入 [iOS 端实现](Swiftmony/Runtime/Devices)。鸿蒙的显示合成器生成每一帧画面，Core Animation 负责显示，UIKit 将触摸事件传回鸿蒙。使用 Apple 芯片的 Mac 可[为模拟器启用 Metal](docs/building.md#enable-metal-in-simulator)，让 GPU 执行鸿蒙的 GLES 命令。
 
 ## 致谢与许可
 
