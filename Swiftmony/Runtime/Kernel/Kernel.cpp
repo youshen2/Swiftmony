@@ -3,7 +3,7 @@
 #include "../Devices/Display.hpp"
 #include "Binder.hpp"
 #include "../Filesystem/SystemData.hpp"
-#include <thread>
+#include <chrono>
 
 Kernel::Kernel() {
     arc4random_buf(mainKey.data(), mainKey.size());
@@ -180,6 +180,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
     tasks[1] = std::move(root);
     int code = 0;
     u64 nextStats = 0;
+    u64 lastTick = clock_gettime_nsec_np(CLOCK_MONOTONIC), lastElapsed = elapsed, credit = 0;
     while (!tasks.empty()) {
         if (device->inputReady)
             deliverInput();
@@ -277,9 +278,27 @@ void Kernel::run(std::unique_ptr<Process> root) {
             wall = clock(0);
             if (nextWall <= wall)
                 continue;
-            auto wait = std::chrono::nanoseconds(std::min(next - now(), nextWall - wall));
-            std::this_thread::sleep_for(wait);
-            elapsed += wait.count();
+            // Rendering and emulation already paid for part of the next idle
+            // interval. Carry at most one refresh across short timer waits,
+            // and never advance the clock past the next runnable guest task.
+            constexpr u64 period = 1000000000 / SMDevice::mode.frequency;
+            u64 tick = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+            u64 spent = tick - lastTick + credit, accounted = elapsed - lastElapsed;
+            credit = spent > accounted ? std::min(spent - accounted, period) : 0;
+            u64 covered = std::min(next - now(), credit);
+            credit -= covered;
+            u64 wait = std::min(next - now() - covered, nextWall - wall);
+            if (wait) {
+                std::unique_lock guard(device->lock);
+                if (device->inputChanged.wait_for(guard, std::chrono::nanoseconds(wait),
+                                                  [&] { return device->inputReady.load(); }))
+                    wait = std::min<u64>(wait, clock_gettime_nsec_np(CLOCK_MONOTONIC) - tick);
+            }
+            // Measure any oversleep at the next idle boundary.
+            lastTick = tick;
+            elapsed += covered;
+            lastElapsed = elapsed;
+            elapsed += wait;
         }
     }
     auto summary = "\n退出码 " + std::to_string(code & 127 ? 128 + (code & 127) : code >> 8) + "  ·  " +

@@ -71,6 +71,7 @@ void SMDevice::enqueue(Input item) {
     else
         events.push_back(item);
     inputReady = true;
+    inputChanged.notify_one();
 }
 
 void SMDevice::update(const Kernel &kernel) {

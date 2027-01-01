@@ -6,6 +6,7 @@
 #include <atomic>
 #include <array>
 #include <bitset>
+#include <condition_variable>
 #include <mutex>
 #include <optional>
 
@@ -14,6 +15,7 @@ struct Kernel;
 struct SMDevice {
     static constexpr panel::Mode mode{720, 1560, 60, 0};
     std::mutex lock;
+    std::condition_variable inputChanged;
     SMState state{};
     bool network = false;
     bool audio = false;

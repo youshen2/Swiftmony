@@ -12,6 +12,7 @@ void sm_device_battery(SMDevice *device, uint8_t percent, bool charging, bool pl
     std::lock_guard guard(device->lock);
     device->battery = SMDevice::Battery{percent, charging, plugged};
     device->inputReady = true;
+    device->inputChanged.notify_one();
 }
 
 void Scratch::powerDevices() {
