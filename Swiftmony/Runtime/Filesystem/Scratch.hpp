@@ -62,6 +62,7 @@ struct Scratch {
     unsigned long long ueventSequence = 0;
     void emitUevent(const std::string &path, const std::string &action, Endpoint *destination = nullptr);
     void inputDevices();
+    void inputDevice(int index);
     void powerDevices();
     void setBattery(uint8_t percent, bool charging, bool plugged);
     void putText(const std::string &path, const std::string &value, uint32_t mode = S_IFREG | 0444) {

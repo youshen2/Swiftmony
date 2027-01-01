@@ -5,6 +5,7 @@
 #include <deque>
 #include <atomic>
 #include <array>
+#include <bitset>
 #include <mutex>
 #include <optional>
 
@@ -17,13 +18,14 @@ struct SMDevice {
     bool network = false;
     bool audio = false;
     File::Bytes front, back;
-    struct Touch {
-        int x, y;
+    struct Input {
+        enum Kind { Touch, Key, Connection } kind;
+        uint16_t code;
         bool down;
-        uint16_t key = 0;
-        uint8_t slot = 0;
+        int x = 0, y = 0;
     };
-    std::deque<Touch> events;
+    std::deque<Input> events;
+    void enqueue(Input item);
     struct Battery {
         uint8_t percent;
         bool charging, plugged;
@@ -36,6 +38,7 @@ struct SMDevice {
     };
     std::array<Contact, SMMaxTouches> contacts;
     int currentSlot = 0, primarySlot = 0, nextContact = 0, touching = 0;
+    std::bitset<256> pressed;
     bool present(Process &p, const panel::Frame &frame);
     void bootEvent(const std::string &line);
     void update(const Kernel &kernel);

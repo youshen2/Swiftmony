@@ -57,6 +57,45 @@ static void contacts(const char *firmware) {
     }
 }
 
+static void keyboard(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr auto addr = Guest::buffer;
+    auto watch = Guest::call(p, 26, 0x800);
+    assert(Guest::call(p, 27, watch, g.text("/dev/input"), 0x300) > 0);
+    auto open = [&] { return (int)Guest::call(p, 56, -100, g.text("/dev/input/event2"), 0x800); };
+    assert(open() == -2);
+    sm_device_keyboard(&g.device, true);
+    g.kernel.deliverInput();
+    assert(Guest::call(p, 63, watch, addr, 32) == 32);
+    assert(p.get<int>(addr + 4) == 0x100 && p.stringAt(addr + 16) == "event2");
+    auto fd = open();
+    int buttons = Guest::call(p, 56, -100, g.text("/dev/input/event1"), 0x800);
+    assert(fd >= 0 && buttons >= 0);
+    sm_device_key(&g.device, 42, true);
+    sm_device_key(&g.device, 30, true);
+    sm_device_key(&g.device, 30, false);
+    sm_device_key(&g.device, 172, true);
+    g.kernel.deliverInput();
+    auto keys = events(g, fd);
+    assert(keys.size() == 6 && keys[0].code == 42 && keys[2].code == 30 && !keys[4].value);
+    auto home = events(g, buttons);
+    assert(home.size() == 2 && home[0].code == 172);
+    auto pressed = [&](int device, int code) {
+        assert(Guest::call(p, 29, device, 0x80604518, addr) == 96);
+        return p.get<u8>(addr + code / 8) & (1 << (code % 8));
+    };
+    assert(pressed(fd, 42) && !pressed(fd, 172) && pressed(buttons, 172));
+    sm_device_keyboard(&g.device, false);
+    sm_device_keyboard(&g.device, true);
+    g.kernel.deliverInput();
+    assert(Guest::call(p, 63, watch, addr, 64) == 64);
+    assert(p.get<int>(addr + 4) == 0x200 && p.get<int>(addr + 36) == 0x100);
+    assert(Guest::call(p, 63, fd, addr, 24) == -19 && p.ready(p.table->get(fd)) == 0x18);
+    assert(!pressed(open(), 42) && pressed(buttons, 172));
+}
+
 void inputTests(const char *firmware) {
     contacts(firmware);
+    keyboard(firmware);
 }

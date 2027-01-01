@@ -19,26 +19,28 @@ void sm_device_touch(SMDevice *device, float x, float y, bool down) {
 void sm_device_contact(SMDevice *device, uint8_t slot, float x, float y, bool down) {
     if (slot >= SMMaxTouches)
         return;
-    std::lock_guard guard(device->lock);
-    SMDevice::Touch touch{(int)(std::clamp(x, 0.f, 1.f) * (SMDevice::mode.width - 1)),
-                          (int)(std::clamp(y, 0.f, 1.f) * (SMDevice::mode.height - 1)), down, 0, slot};
-    auto &queue = device->events;
-    auto same = [slot](auto &e) { return e.down && !e.key && e.slot == slot; };
-    if (down && queue.size() >= 2 && same(queue.back()) && same(queue[queue.size() - 2]))
-        queue.back() = touch;
-    else {
-        if (queue.size() >= 256)
-            queue.pop_front();
-        queue.push_back(touch);
-    }
-    device->inputReady = true;
+    device->enqueue({SMDevice::Input::Touch, slot, down,
+                     (int)(std::clamp(x, 0.f, 1.f) * (SMDevice::mode.width - 1)),
+                     (int)(std::clamp(y, 0.f, 1.f) * (SMDevice::mode.height - 1))});
 }
 void sm_device_key(SMDevice *device, u16 code, bool down) {
-    std::lock_guard guard(device->lock);
-    if (device->events.size() >= 256)
-        device->events.pop_front();
-    device->events.push_back({0, 0, down, code});
-    device->inputReady = true;
+    if (code && code < device->pressed.size())
+        device->enqueue({SMDevice::Input::Key, code, down});
+}
+void sm_device_keyboard(SMDevice *device, bool connected) {
+    device->enqueue({SMDevice::Input::Connection, 2, connected});
+}
+
+void SMDevice::enqueue(Input item) {
+    std::lock_guard guard(lock);
+    // Keep the initial contact, then fold consecutive moves. Hotplug and key
+    // transitions must stay in order even when both happen in a single tick.
+    auto same = [&](auto &e) { return e.kind == Input::Touch && e.down && e.code == item.code; };
+    if (same(item) && events.size() >= 2 && same(events.back()) && same(events[events.size() - 2]))
+        events.back() = item;
+    else
+        events.push_back(item);
+    inputReady = true;
 }
 
 void SMDevice::update(const Kernel &kernel) {

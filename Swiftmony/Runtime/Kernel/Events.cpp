@@ -47,7 +47,7 @@ int Process::ready(const GuestHandle &h) {
     if (h->binderIndex >= 0)
         return kernel->binder(h->binderIndex).readable(*this) ? In : 0;
     if (h->input)
-        return h->input->queue.empty() ? 0 : In;
+        return h->input->disconnected ? Error | Hangup : h->input->queue.empty() ? 0 : In;
     if (h->notifications)
         return h->notifications->records.empty() ? 0 : In;
     if (h->socket) {

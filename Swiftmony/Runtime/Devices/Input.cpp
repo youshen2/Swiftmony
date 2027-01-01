@@ -5,45 +5,52 @@
 namespace {
 constexpr int absX = 0, absY = 1, slot = 47, posX = 53, posY = 54, tracking = 57;
 constexpr int touchKey = 330;
-constexpr const char *names[] = {"Swiftmony Touchscreen", "Swiftmony Buttons"};
+constexpr const char *names[] = {"Swiftmony Touchscreen", "Swiftmony Buttons", "Swiftmony Keyboard"};
+constexpr const char *capabilities[] = {
+    "PROP=2\nEV=b\nKEY=400 0 0 0 0 0\nABS=260800000000003\n",
+    "PROP=0\nEV=3\nKEY=100040000000 1e000000000000 0\n",
+    "PROP=0\nEV=100003\nKEY=6000ffffffffffff fffffffffffffffe\n",
+};
+bool button(int key) { return (key >= 113 && key <= 116) || key == 158 || key == 172; }
 } // namespace
 
 void Scratch::inputDevices() {
     for (auto path :
          {"/dev/input", "/sys/devices/virtual/input", "/sys/class/input", "/sys/dev", "/sys/dev/char"})
         nodes[path] = makeNode(S_IFDIR | 0755);
-    for (int i = 0; i < 2; ++i) {
-        auto suffix = std::to_string(i), minor = std::to_string(64 + i);
-        auto path = "/sys/devices/virtual/input/input" + suffix, event = path + "/event" + suffix;
-        nodes["/dev/input/event" + suffix] = makeNode(S_IFCHR | 0660);
-        nodes[path] = makeNode(S_IFDIR | 0755);
-        nodes[event] = makeNode(S_IFDIR | 0755);
-        putText(path + "/name", std::string(names[i]) + "\n");
-        putText(path + "/uevent",
-                "PRODUCT=6/1/1/1\nNAME=\"" + std::string(names[i]) + "\"\nPHYS=\"swiftmony/input" + suffix +
-                    "\"\n" +
-                    (i ? "PROP=0\nEV=3\nKEY=100040000000 1e000000000000 0\n"
-                       : "PROP=2\nEV=b\nKEY=400 0 0 0 0 0\nABS=260800000000003\n"),
-                S_IFREG | 0644);
-        putText(event + "/uevent", "MAJOR=13\nMINOR=" + minor + "\nDEVNAME=input/event" + suffix + "\n",
-                S_IFREG | 0644);
-        putText(event + "/dev", "13:" + minor + "\n");
-        // libinput resolves the relative sysfs links returned by readlink(2).
-        putText("/sys/class/input/input" + suffix, "../.." + path.substr(4), S_IFLNK | 0777);
-        putText("/sys/class/input/event" + suffix, "../.." + event.substr(4), S_IFLNK | 0777);
-        putText("/sys/dev/char/13:" + minor, "../.." + event.substr(4), S_IFLNK | 0777);
-        putText(path + "/subsystem", "../../../../class/input", S_IFLNK | 0777);
-        putText(event + "/subsystem", "../../../../../class/input", S_IFLNK | 0777);
-        putText(event + "/device", "..", S_IFLNK | 0777);
-    }
+    inputDevice(0);
+    inputDevice(1);
     putText("/sys/devices/virtual/input/input0/size",
             std::to_string(SMDevice::mode.width) + " " + std::to_string(SMDevice::mode.height) + "\n");
+}
+
+void Scratch::inputDevice(int i) {
+    auto suffix = std::to_string(i), minor = std::to_string(64 + i);
+    auto path = "/sys/devices/virtual/input/input" + suffix, event = path + "/event" + suffix;
+    nodes["/dev/input/event" + suffix] = makeNode(S_IFCHR | 0660);
+    nodes[path] = makeNode(S_IFDIR | 0755);
+    nodes[event] = makeNode(S_IFDIR | 0755);
+    putText(path + "/name", std::string(names[i]) + "\n");
+    putText(path + "/uevent",
+            "PRODUCT=6/1/" + std::to_string(std::max(i, 1)) + "/1\nNAME=\"" + names[i] +
+                "\"\nPHYS=\"swiftmony/input" + suffix + "\"\n" + capabilities[i],
+            S_IFREG | 0644);
+    putText(event + "/uevent", "MAJOR=13\nMINOR=" + minor + "\nDEVNAME=input/event" + suffix + "\n",
+            S_IFREG | 0644);
+    putText(event + "/dev", "13:" + minor + "\n");
+    // libinput resolves the relative sysfs links returned by readlink(2).
+    putText("/sys/class/input/input" + suffix, "../.." + path.substr(4), S_IFLNK | 0777);
+    putText("/sys/class/input/event" + suffix, "../.." + event.substr(4), S_IFLNK | 0777);
+    putText("/sys/dev/char/13:" + minor, "../.." + event.substr(4), S_IFLNK | 0777);
+    putText(path + "/subsystem", "../../../../class/input", S_IFLNK | 0777);
+    putText(event + "/subsystem", "../../../../../class/input", S_IFLNK | 0777);
+    putText(event + "/device", "..", S_IFLNK | 0777);
 }
 
 // Each evdev open has its own stream. A dup or a transferred FD retains that stream.
 void Kernel::deliverInput() {
     auto &d = *device;
-    std::deque<SMDevice::Touch> items;
+    std::deque<SMDevice::Input> items;
     std::optional<SMDevice::Battery> battery;
     {
         std::lock_guard guard(d.lock);
@@ -51,26 +58,68 @@ void Kernel::deliverInput() {
         battery.swap(d.battery);
         d.inputReady = false;
     }
+    auto &root = *tasks.begin()->second;
+    auto &fs = *root.scratch;
+    auto connect = [&](int index, bool attached) {
+        auto id = std::to_string(index);
+        auto node = "/dev/input/event" + id;
+        if (attached == fs.nodes.contains(node))
+            return;
+        auto path = "/sys/devices/virtual/input/input" + id;
+        auto event = path + "/event" + id + "/uevent";
+        if (attached) {
+            fs.inputDevice(index);
+            fs.emitUevent(path + "/uevent", "add");
+            fs.emitUevent(event, "add");
+            root.notify(node, S_IFCHR, 0x100);
+            return;
+        }
+        fs.emitUevent(event, "remove");
+        fs.emitUevent(path + "/uevent", "remove");
+        root.notify(node, S_IFCHR, 0x200);
+        for (auto &weak : inputs)
+            if (auto input = weak.lock(); input && input->index == index)
+                input->disconnected = true;
+        for (int k = 1; k < 256; ++k)
+            if (!button(k))
+                d.pressed.reset(k);
+        fs.nodes.erase(node);
+        fs.nodes.erase("/sys/class/input/input" + id);
+        fs.nodes.erase("/sys/class/input/event" + id);
+        fs.nodes.erase("/sys/dev/char/13:" + std::to_string(64 + index));
+        fs.nodes.erase(path);
+        fs.nodes.erase(fs.nodes.lower_bound(path + "/"), fs.nodes.lower_bound(path + "0"));
+    };
     if (battery)
-        tasks.begin()->second->scratch->setBattery(battery->percent, battery->charging, battery->plugged);
+        fs.setBattery(battery->percent, battery->charging, battery->plugged);
     std::erase_if(inputs, [](auto &stream) { return stream.expired(); });
     for (auto item : items) {
-        auto &contact = d.contacts[item.slot];
+        if (item.kind == SMDevice::Input::Connection) {
+            connect(item.code, item.down);
+            continue;
+        }
+        const bool key = item.kind == SMDevice::Input::Key;
+        int index = !key ? 0 : button(item.code) ? 1 : 2;
+        auto &contact = d.contacts[key ? 0 : item.code];
         bool start = contact.id < 0;
-        if (!item.key) {
+        if (key) {
+            if (index == 2 && !fs.nodes.contains("/dev/input/event2"))
+                continue;
+            d.pressed.set(item.code, item.down);
+        } else {
             if (start && !item.down)
                 continue;
-            d.currentSlot = item.slot;
+            d.currentSlot = item.code;
             if (start) {
                 contact.id = d.nextContact = (d.nextContact + 1) & 65535;
                 if (!d.touching)
-                    d.primarySlot = item.slot;
+                    d.primarySlot = item.code;
                 ++d.touching;
             }
             if (!item.down) {
                 --d.touching;
                 contact.id = -1;
-                if (d.touching && item.slot == d.primarySlot) {
+                if (d.touching && item.code == d.primarySlot) {
                     auto next = std::find_if(d.contacts.begin(), d.contacts.end(), [](auto &c) { return c.id >= 0; });
                     d.primarySlot = (int)(next - d.contacts.begin());
                 }
@@ -81,7 +130,7 @@ void Kernel::deliverInput() {
         }
         for (auto &stream : inputs) {
             auto input = stream.lock();
-            if (!input || input->keys != bool(item.key))
+            if (!input || input->disconnected || input->index != index)
                 continue;
             auto stamp = clock(input->clock);
             auto send = [&](u16 type, u16 code, int value) {
@@ -91,12 +140,12 @@ void Kernel::deliverInput() {
                 input->queue.clear();
                 send(0, 3, 0);
             }
-            if (item.key)
-                send(1, item.key, item.down);
+            if (key)
+                send(1, item.code, item.down);
             else {
                 if ((start && d.touching == 1) || (!item.down && !d.touching))
                     send(1, touchKey, item.down);
-                send(3, slot, item.slot);
+                send(3, slot, item.code);
                 if (start || !item.down)
                     send(3, tracking, contact.id);
                 if (item.down) {
@@ -117,6 +166,8 @@ void Kernel::deliverInput() {
 s64 Process::inputCall(Descriptor &d) {
     auto x = cpu.x;
     auto &stream = *d.input;
+    if (stream.disconnected)
+        return -19;
     if (x[8] == 63) {
         auto &q = stream.queue;
         constexpr auto size = sizeof(InputStream::Event);
@@ -132,7 +183,7 @@ s64 Process::inputCall(Descriptor &d) {
         return n * size;
     }
     auto &s = *kernel->device;
-    bool touch = !stream.keys;
+    bool touch = stream.index == 0, keyboard = stream.index == 2;
     u32 op = x[1] & 255, length = (x[1] >> 16) & 0x3fff;
     std::array<u32, 32> bits{};
     auto bit = [&](int k) { bits[k / 32] |= 1u << (k % 32); };
@@ -166,12 +217,18 @@ s64 Process::inputCall(Descriptor &d) {
         bits[0] = 0x10001;
         return copy(bits.data(), 4);
     case 2: {
-        u16 id[] = {6, 1, 1, 1};
+        u16 id[] = {6, 1, u16(std::max(stream.index, 1)), 1};
         return copy(id, sizeof id);
     }
+    case 3:
+        if (!keyboard)
+            return -22;
+        bits[0] = 250;
+        bits[1] = 33;
+        return copy(bits.data(), 8);
     case 6:
     case 7: {
-        std::string name = op == 6 ? names[stream.keys] : touch ? "swiftmony/input0" : "swiftmony/input1";
+        std::string name = op == 6 ? names[stream.index] : "swiftmony/input" + std::to_string(stream.index);
         return copy(name.c_str(), name.size() + 1, true);
     }
     case 8:
@@ -195,6 +252,10 @@ s64 Process::inputCall(Descriptor &d) {
     case 0x18:
         if (touch && s.touching)
             bit(touchKey);
+        if (!touch)
+            for (int k = 1; k < 256; ++k)
+                if (button(k) != keyboard && s.pressed.test(k))
+                    bit(k);
         break;
     case 0x19:
     case 0x1a:
@@ -205,11 +266,18 @@ s64 Process::inputCall(Descriptor &d) {
         bit(1);
         if (touch)
             bit(3);
+        if (keyboard)
+            bit(20);
         break;
     case 0x21:
         if (touch)
             bit(touchKey);
-        else
+        else if (keyboard) {
+            for (int k = 1; k <= 111; ++k)
+                bit(k);
+            bit(125);
+            bit(126);
+        } else
             for (int k : {113, 114, 115, 116, 158, 172})
                 bit(k);
         break;

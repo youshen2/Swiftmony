@@ -123,9 +123,10 @@ s64 Process::filesCall() {
             d->binderIndex = 2;
         if (d->file.path == "/dev/ashmem")
             d->bytes = std::make_shared<Storage>(scratch->available);
-        if (d->file.path.starts_with("/dev/input/event")) {
+        if (d->file.path == "/dev/input/event0" || d->file.path == "/dev/input/event1" ||
+            d->file.path == "/dev/input/event2") {
             d->input = std::make_shared<InputStream>();
-            d->input->keys = d->file.path.back() == '1';
+            d->input->index = d->file.path.back() - '0';
             kernel->inputs.push_back(d->input);
         }
         auto result = addFile(d, flags);

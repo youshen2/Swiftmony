@@ -10,6 +10,7 @@ struct InputStream {
     };
     static_assert(sizeof(Event) == 24);
     std::deque<Event> queue;
-    bool keys = false;
+    int index = 0;
+    bool disconnected = false;
     int clock = 0;
 };

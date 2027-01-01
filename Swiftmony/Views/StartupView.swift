@@ -13,6 +13,7 @@ struct StartupView: View {
     @State private var showLog = false
     @State private var showStatus = false
     @State private var showBlankDisplay = false
+    @State private var showKeyboard = false
     @State private var confirmStop = false
 
     var body: some View {
@@ -22,6 +23,9 @@ struct StartupView: View {
             } else if let frame, let machine, task != nil, state.hasContent || showBlankDisplay {
                 GuestDisplay(frame: frame, device: machine)
                     .background(.black)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if showKeyboard { GuestKeyboard(device: machine) }
+                    }
             } else {
                 status
             }
@@ -48,6 +52,12 @@ struct StartupView: View {
                     Spacer()
                     Button("主屏幕", systemImage: "house") { machine?.key(172) }
                         .disabled(frame == nil)
+                    Spacer()
+                    Button(showKeyboard ? "收起键盘" : "键盘",
+                           systemImage: showKeyboard ? "keyboard.chevron.compact.down" : "keyboard") {
+                        showKeyboard.toggle()
+                    }
+                    .disabled(!state.hasContent)
                     Spacer()
                     Button("电源键", systemImage: "power") { machine?.key(116) }
                     Spacer()
@@ -198,6 +208,7 @@ struct StartupView: View {
         machine = device
         frame = nil
         showBlankDisplay = false
+        showKeyboard = false
         message = nil
         state = SMState()
         device.pause(phase != .active)

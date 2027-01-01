@@ -25,9 +25,15 @@ nonisolated final class BootDevice: @unchecked Sendable {
         sm_device_contact(device, slot, Float(point.x), Float(point.y), down)
     }
 
-    func key(_ code: UInt16) {
+    func keyboard(_ connected: Bool) {
+        sm_device_keyboard(device, connected)
+    }
+
+    func key(_ code: UInt16, modifiers: [UInt16] = []) {
+        for modifier in modifiers { sm_device_key(device, modifier, true) }
         sm_device_key(device, code, true)
         sm_device_key(device, code, false)
+        for modifier in modifiers.reversed() { sm_device_key(device, modifier, false) }
     }
 
     // UIDevice monitoring is shared by every window in this process.
