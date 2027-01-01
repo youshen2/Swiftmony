@@ -117,11 +117,14 @@ PTHREAD_JIT_WRITE_ALLOW_CALLBACKS_NP(generate);
 } // namespace
 
 struct NativeBlocks::Cache {
-    static constexpr size_t capacity = 64 << 20;
+    static constexpr size_t capacity = 128 << 20;
+    // Every segment branches directly to the thunks at the mapping's start.
+    static_assert(capacity <= (1u << 27), "AArch64 B displacement exceeds 128 MiB");
     static constexpr size_t reserve = 32 << 10;
     struct Page {
         u64 identity = 0, base = 0, ticket = 0;
-        std::array<const u8 *, pageSize / 4> entries{};
+        // Offset zero belongs to the entry thunk and denotes a cold slot.
+        std::array<u32, pageSize / 4> entries{};
     };
     // Keep two ways per slot so shared libraries and Ark code mapped at
     // different guest addresses do not continuously evict one another.
@@ -142,24 +145,26 @@ struct NativeBlocks::Cache {
             return *recent;
         }
     };
-    std::array<Pair, 2048> pages;
+    static constexpr unsigned indexBits = 13;
+    std::array<Pair, 1u << indexBits> pages;
     // Probe cold code without evicting a compiled page. These counters only
     // guide compilation. Executable entries always match both image and PC.
     struct Samples {
         u64 hash = 0;
         std::array<u8, pageSize / 4> heat{};
     };
-    std::array<Samples, 4096> samples{};
+    std::array<Samples, 2u << indexBits> samples{};
     JitEnv env{};
     IRBlock ir{};
     u8 *memory, *start, *next;
-    static constexpr size_t segmentSize = capacity / 8;
-    std::array<std::vector<const u8 **>, capacity / segmentSize> published;
+    static constexpr size_t segmentSize = 8 << 20;
+    std::array<std::vector<u32 *>, capacity / segmentSize> published;
     std::array<u64, capacity / segmentSize> hits{};
     size_t segment = 0;
     u64 ticket = 0;
 
     explicit Cache(u8 *address) : memory(address), next(address) {
+        env.code_base = memory;
         env.helper_exec1 = jit_exec1;
         env.helper_ld = jit_ld;
         env.helper_st = jit_st;
@@ -201,25 +206,23 @@ struct NativeBlocks::Cache {
             score >>= 1;
         segment = victim;
         hits[segment] = 0;
-        auto begin = memory + segment * segmentSize;
-        auto end = begin + segmentSize;
         auto &slots = published[segment];
         for (auto slot : slots)
-            if (*slot && *slot >= begin && *slot < end)
-                *slot = nullptr;
+            if (*slot / segmentSize == segment)
+                *slot = 0;
         slots.clear();
-        next = segment ? begin : start;
+        next = segment ? memory + segment * segmentSize : start;
     }
 
     const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm, PDEnt *decoded) {
         u64 base = down(pc);
         u64 hash = (imagePage + (base >> 12) * 0x9e3779b97f4a7c15ULL) * 0xbf58476d1ce4e5b9ULL;
-        auto &pair = pages[hash >> 53];
+        auto &pair = pages[hash >> (64 - indexBits)];
         auto *page = pair.find(imagePage, base);
         auto index = (pc - base) / 4;
-        auto entry = page ? page->entries[index] : nullptr;
-        if (!entry) {
-            auto &sample = samples[hash >> 52];
+        auto offset = page ? page->entries[index] : 0;
+        if (!offset) {
+            auto &sample = samples[hash >> (63 - indexBits)];
             if (sample.hash != hash)
                 sample = {hash};
             auto &heat = sample.heat[index];
@@ -228,7 +231,7 @@ struct NativeBlocks::Cache {
             if (memory + (segment + 1) * segmentSize - next < reserve)
                 advance();
             jit_fe_block(code, pc, &ir, decoded, JIT_MAX_BLOCK_INSNS);
-            entry = emit(&ir, pc);
+            auto entry = emit(&ir, pc);
             if (!entry)
                 return nullptr;
             heat = 0;
@@ -237,13 +240,14 @@ struct NativeBlocks::Cache {
                 *page = {imagePage, base, ++ticket};
             }
             published[segment].push_back(&page->entries[index]);
-            page->entries[index] = entry;
+            offset = u32(entry - memory);
+            page->entries[index] = offset;
         } else {
-            ++hits[(entry - memory) / segmentSize];
+            ++hits[offset / segmentSize];
         }
         env.targets = page->entries.data();
         vm.executable[(base >> 12) % vm.executable.size()] = {base, page->ticket, &page->ticket, env.targets};
-        return entry;
+        return memory + offset;
     }
 };
 

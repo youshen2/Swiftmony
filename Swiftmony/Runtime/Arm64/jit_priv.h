@@ -14,14 +14,15 @@
 typedef struct CodePage {
     u64 base, ticket;
     const u64 *current;
-    const u8 **targets;
+    const u32 *targets;
 } CodePage;
 typedef struct JBlock { u64 pc; } JBlock;
 typedef struct JitEnv {
     CPU *c;
     const FastPage *dtlb;
     const CodePage *itlb;
-    const u8 **targets;
+    const u32 *targets;
+    const u8 *code_base;
     u64 limit;
     u32 (*helper_exec1)(CPU *, u64, u32);
     u32 (*helper_ld)(CPU *, u64, u64, u32);

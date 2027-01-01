@@ -4,7 +4,7 @@
  * interpreter exits for indirect jumps, Apple ARM64 feature selection. */
 /* AArch64 code generator (same-ISA host). Conventions in generated code:
  *   x27 = JitEnv*, x28 = CPU*        (callee-saved, survive helper calls)
- *   x6-x8                            targets, ITLB, DTLB (caller-saved)
+ *   x5-x8                            code base, targets, ITLB, DTLB (caller-saved)
  *   x16/x17                          emitter scratch (IP0/IP1)
  *   x25 = limit, x26 = icount        scheduler state for the current chain
  *   x19-x24, x9-x15                  allocatable pool (guest values)
@@ -23,7 +23,7 @@
 #include <string.h>
 enum { FL_MEM, FL_HOST };
 
-enum { REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8, REG_LIMIT = 25, REG_COUNT = 26 };
+enum { REG_CODE = 5, REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8, REG_LIMIT = 25, REG_COUNT = 26 };
 static const u8 pool[] = { 19, 20, 21, 22, 23, 24,
                            9, 10, 11, 12, 13, 14, 15 };
 #define POOL_N ((int)sizeof pool)
@@ -128,6 +128,9 @@ static u32 enc_mov(int w, unsigned rd, unsigned rm) {
     return enc_orr(w, rd, 31, rm);
 }
 static u32 enc_br(unsigned rn)  { return 0xD61F0000u | (rn << 5); }
+static u32 enc_addr(unsigned rd, unsigned rn, unsigned rm) {  /* add Xd,Xn,Xm */
+    return 0x8B000000u | (rm << 16) | (rn << 5) | rd;
+}
 static u32 enc_blr(unsigned rn) { return 0xD63F0000u | (rn << 5); }
 static u32 enc_b(s64 off) { return 0x14000000u | (((u32)(off >> 2)) & 0x03FFFFFFu); }
 
@@ -361,12 +364,14 @@ static void set_flags_state(BE *be, const IRBlock *ir, int i) {
 static void load_tables(Emit *e) {
     _Static_assert(offsetof(JitEnv, itlb) == offsetof(JitEnv, dtlb) + 8, "paired table load");
     ei(e, enc_ldstp64(1, 0, REG_DTLB, REG_ITLB, 27, offsetof(JitEnv, dtlb)));
-    ei(e, enc_ldr(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
+    _Static_assert(offsetof(JitEnv, code_base) == offsetof(JitEnv, targets) + 8, "paired code load");
+    ei(e, enc_ldstp64(1, 0, REG_TARGETS, REG_CODE, 27, offsetof(JitEnv, targets)));
 }
 
 /* Keep the count in a callee-saved register across chained blocks. A helper
  * can observe the architectural counter or retire an instruction itself. */
 static void call_helper(Emit *e) {
+    ei(e, enc_str(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
     ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
     ei(e, enc_blr(16));
     load_tables(e);
@@ -384,8 +389,9 @@ static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
     /* Direct branches within the current page can use its table immediately. */
     int local = ((target_pc ^ be->b->pc) & ~4092ULL) == 0;
     if (local) {
-        ei(e, enc_ldr(3, 16, REG_TARGETS, (unsigned)(target_pc & 4092) * 2));
-        u8 *miss = cbz_fwd(e, 1, 16);
+        ei(e, enc_ldr(2, 16, REG_TARGETS, (unsigned)(target_pc & 4092)));
+        u8 *miss = cbz_fwd(e, 0, 16);
+        ei(e, enc_addr(16, REG_CODE, 16));
         ei(e, enc_br(16));
         fwd_here(e, miss);
     }
@@ -483,13 +489,10 @@ static u32 enc_ldstr(unsigned szl, int load, unsigned rt, unsigned rn,
     return ((u32)szl << 30) | (load ? 0x38606800u : 0x38206800u) |
            (rm << 16) | (rn << 5) | rt;
 }
-static u32 enc_addr(unsigned rd, unsigned rn, unsigned rm) {  /* add Xd,Xn,Xm */
-    return 0x8B000000u | (rm << 16) | (rn << 5) | rd;
-}
 static u32 enc_cmp(unsigned rn, unsigned rm) { return 0xEB000000u | (rm << 16) | (rn << 5) | 31; }
 
 /* Cross-page branches and returns. Only trusted page tables hold native
- * pointers. Keep the PC in x16 until a miss needs the regular execute check.
+ * code offsets. Keep the PC in x16 until a miss needs the regular execute check.
  * Each block rechecks the quantum, including those entered from here. */
 static void emit_chain(Emit *e) {
     _Static_assert((A64_DTLB_ENTRIES & (A64_DTLB_ENTRIES - 1)) == 0 && sizeof(CodePage) == 32,
@@ -498,17 +501,19 @@ static void emit_chain(Emit *e) {
     ei(e, enc_addr(0, REG_ITLB, 1) | (5u << 10));
     ei(e, enc_andi64(1, 16, 52, 53));         /* pc & ~4092, retain misalignment */
     ei(e, enc_ldstp64(1, 0, 2, 17, 0, offsetof(CodePage, base)));
+    ei(e, enc_ldstp64(1, 0, 3, REG_TARGETS, 0, offsetof(CodePage, current)));
     ei(e, enc_cmp(1, 2));
     u8 *miss = bcond_fwd(e, 1);
-    ei(e, enc_ldstp64(1, 0, 1, REG_TARGETS, 0, offsetof(CodePage, current)));
-    u8 *empty = cbz_fwd(e, 1, 1);
-    ei(e, enc_ldr(3, 1, 1, 0));
-    ei(e, enc_cmp(1, 17));
-    u8 *stale = bcond_fwd(e, 1);
+    u8 *empty = cbz_fwd(e, 1, 3);
+    /* Both pointers stay valid across page reuse. Overlap the table load
+     * with the ticket check, then branch only for a current, hot slot. */
     ei(e, enc_ubfm(1, 1, 16, 2, 11));         /* index in the page */
-    ei(e, 0xf8617811u | (REG_TARGETS << 5)); /* ldr x17,[targets,x1,lsl #3] */
-    u8 *cold = cbz_fwd(e, 1, 17);
-    ei(e, enc_str(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
+    ei(e, enc_ldr(3, 3, 3, 0));
+    ei(e, 0xb8617802u | (REG_TARGETS << 5)); /* ldr w2,[targets,x1,lsl #2] */
+    ei(e, enc_cmp(3, 17));
+    u8 *stale = bcond_fwd(e, 1);
+    u8 *cold = cbz_fwd(e, 0, 2);
+    ei(e, enc_addr(17, REG_CODE, 2));
     ei(e, enc_br(17));
     fwd_here(e, cold);
     fwd_here(e, stale);
