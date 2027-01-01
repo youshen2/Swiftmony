@@ -102,6 +102,7 @@ enum {
     IRO_CBZ, IRO_CBNZ,      /* a, w, imm = taken pc; followed by JMP */
     IRO_TBZ, IRO_TBNZ,      /* a, cc = bit, imm = taken pc; followed by JMP */
     IRO_JMPIND,             /* a = target reg: c->pc = a, jcache probe */
+    IRO_SVC,                /* imm = next pc, aux = SVC instruction */
 
     /* helper fallback: sync state, c->{cur_insn_pc,pc} = imm/imm+4, call
      * jit_exec1(c, imm, aux); nonzero return exits the block. Defines every

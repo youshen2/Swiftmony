@@ -24,6 +24,13 @@
 #define A64_PREDECODE_H
 
 #include "mmu.h"
+#include "esr.h"
+
+/* Both engines have advanced the PC by one instruction on SVC entry. */
+static inline void pd_svc(CPU *c, u32 word) {
+    systrace_svc(c);
+    exception_take(c, EXC_SYNC, esr_make(EC_SVC64, (word >> 5) & 0xffff), 0, c->pc);
+}
 
 /* All guest tasks share a single 2 MiB table of 16-byte entries. */
 #define PD_BITS 17
@@ -46,6 +53,7 @@ enum {
     PD_CBZ64, PD_CBZ32, PD_CBNZ64, PD_CBNZ32,
     PD_TBZ, PD_TBNZ,
     PD_BR, PD_BLR,    /* PD_BR also covers RET (identical semantics) */
+    PD_SVC,
 
     /* add/sub immediate (imm pre-shifted; SUBS imm stored pre-inverted) */
     PD_ADD64I, PD_ADD32I, PD_SUB64I, PD_SUB32I,

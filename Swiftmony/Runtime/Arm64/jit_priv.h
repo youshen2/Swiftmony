@@ -35,8 +35,9 @@ typedef struct JitEnv {
     u32 (*helper_ldv)(CPU *, u64, u64, u32);
     u32 (*helper_stv)(CPU *, u64, u64, u32);
     u64 tmp_spill[4];
-    u32 (*enter)(struct JitEnv *, const u8 *);
+    u32 (*enter)(struct JitEnv *, const u8 *); /* SVC word or zero */
     const u8 *epilogue_rx;
+    const u8 *svc_rx;
     const u8 *chain_rx;
 } JitEnv;
 

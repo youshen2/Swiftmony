@@ -941,6 +941,10 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             return FE_CONT;                 /* hints/PRFM: no effect */
 
         /* ---- branches (terminal) ---- */
+        case PD_SVC:
+            ir->ninsns++;
+            ir_put(ir, IRO_SVC, 0, 0, 0, 0, 0, next, insn);
+            return FE_END;
         case PD_B:
             ir->ninsns++;
             ir_put(ir, IRO_JMP, 0, 0, 0, 0, 0, pc + e->imm, 0);

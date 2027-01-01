@@ -285,8 +285,12 @@ u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u
         env.itlb = cpu.m->vm->executable.data();
         env.limit = limit;
         cpu.m->native = &env;
-        env.enter(&env, entry);
-        u32 word = 0;
+        u32 word = env.enter(&env, entry);
+        if (word) {
+            cpu.cur_insn_pc = cpu.pc - 4;
+            pd_svc(&cpu, word);
+            return word;
+        }
         if (cpu.m->exception)
             if (auto *at = cpu.m->pointer(cpu.cur_insn_pc, Execute))
                 memcpy(&word, at, sizeof word);

@@ -450,7 +450,6 @@ static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
 
 static void exit_plain(BE *be, u32 icnt) {
     icount_add(be, icnt);
-    ei(be->e, enc_movn(0, 0, 0, 0));              /* w0 = EXIT_NONE */
     b_to(be->e, be->env->epilogue_rx);
 }
 
@@ -480,6 +479,8 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     env->chain_rx = e->rx;
     emit_chain(e);
     env->epilogue_rx = e->rx;
+    ei(e, enc_movz(0, 0, 0, 0));                  /* ordinary exit */
+    env->svc_rx = e->rx;                         /* preserve the SVC word */
     ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
     ei(e, enc_ldstp64(1, 0, 19, 20, 31, 16));
     ei(e, enc_ldstp64(1, 0, 21, 22, 31, 32));
@@ -2226,6 +2227,16 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             exit_stub(be, o->imm, o->icnt);
             return 2;
         }
+        case IRO_SVC:
+            sync_all(be);
+            materialize_flags(be);
+            icount_add(be, o->icnt);
+            guest_address(be, 16, o->imm);
+            ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
+            ei(e, enc_movz(0, 0, o->aux & 0xffff, 0));
+            ei(e, enc_movk(0, 0, o->aux >> 16, 1));
+            b_to(e, be->env->svc_rx);
+            break;
         case IRO_JMPIND: {
             sync_all(be);
             materialize_flags(be);

@@ -180,6 +180,15 @@ static void fill_branch(PDEnt *e, u32 insn) {
         else if (opc == 1) e->op = PD_BLR;
         return;
     }
+    if ((insn & 0xffe0001fu) == 0xd4000001u) {
+        e->op = PD_SVC;
+        return;
+    }
+    if ((insn & 0xffffffe0u) == 0xd53b00e0u) {      /* MRS DCZID_EL0 */
+        e->op = PD_MOVI;
+        e->imm = 4;                                  /* DC ZVA spans 64 bytes */
+        return;
+    }
     if (BITS(31, 24) == 0xd5) {                      /* hints: NOP and friends */
         unsigned L = BIT(21), op0 = BITS(20, 19), op1 = BITS(18, 16);
         unsigned CRn = BITS(15, 12), CRm = BITS(11, 8), op2 = BITS(7, 5), Rt = BITS(4, 0);
@@ -609,6 +618,7 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
     static const void *pd_tab[256] = {
         [0 ... 255] = &&L_GENERIC,
         [PD_NOP] = &&L_NOP,
+        [PD_SVC] = &&L_SVC,
         [PD_B] = &&L_B,
         [PD_BL] = &&L_BL,
         [PD_BCOND] = &&L_BCOND,
@@ -844,6 +854,10 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
 
 L_GENERIC:
     exec_a64(c, insn); NEXT;
+L_SVC:
+    pd_svc(c, insn);
+    ++c->icount;
+    return insn;
 L_NOP:
     NEXT;
 
