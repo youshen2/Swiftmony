@@ -119,10 +119,8 @@ enum {
 
     IRO_FENCE,              /* guest DMB/DSB: host full memory barrier */
 
-    /* Inline vector / scalar-FP ALU (exec_fpsimd is the reference; the
-     * interpreter computes FP with host C float/double, so plain host FP
-     * ops match it bit-for-bit on the same host — no NaN or FPCR gating:
-     * the only FPCR-sensitive op, FCVT, stays a helper). aux = VC_* class
+    /* Inline vector / scalar-FP ALU (exec_fpsimd is the reference).
+     * NaN and rounding-mode fallbacks depend on the class. aux = VC_* class
      * (+ VF_* flags); imm = the raw insn word, which the backend re-decodes
      * for Rd/Rn/Rm/size/Q/shift — except VC_MOVI, where imm/imm2pc hold the
      * pre-expanded 128-bit pattern. dst/a are the guest GPRs involved
@@ -182,6 +180,7 @@ enum {
     VC_PERM,                /* EXT, ZIP, UZP and TRN */
     VC_DIFF,                /* three-register widening and high-half operations */
     VC_SATN,                /* SQXTN, UQXTN and SQXTUN update FPSR.QC */
+    VC_LANECVT,             /* scalar/vector S/D SCVTF, UCVTF, FCVT{N,P,M,Z,A}{S,U} */
     VC_VF3S,                /* vector FP 3-same arith: FADD/FSUB/FMUL/FDIV/
                              * FABD/FADDP, FMAX/FMIN(NM) and their pairwise forms,
                              * and FMLA/FMLS where the backend can
@@ -299,7 +298,7 @@ static inline int vop_fpcr_sensitive(unsigned vclass) {
         case VC_VF3S: case VC_VFCM: case VC_FX3: case VC_FS3: case VC_FPAIRS:
         case VC_FELEM: case VC_FSELEM: case VC_FSMISC: case VC_VMISCF:
         case VC_FRINTS: case VC_F1: case VC_F2: case VC_F3:
-        case VC_FCMP: case VC_FCCMP: case VC_CVTFI: case VC_FCVT:
+        case VC_FCMP: case VC_FCCMP: case VC_CVTFI: case VC_FCVT: case VC_LANECVT:
         case VC_FCVTH: case VC_H1: case VC_H2: case VC_H3:
         case VC_VH3: case VC_VHCM: case VC_VH2M: case VC_VHMULX:
         case VC_VHEST: case VC_VH3X:

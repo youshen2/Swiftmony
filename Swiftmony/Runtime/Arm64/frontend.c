@@ -247,6 +247,14 @@ static bool fe_simd_copy_valid(unsigned op, unsigned imm4, unsigned imm5, unsign
     }
 }
 
+/* Integer and FP operands both live in S/D lanes. Bit 23 selects
+ * N/P or M/Z for FCVT; the A and integer-to-FP forms require it clear. */
+static bool fe_lane_convert(u32 insn) {
+    unsigned op = (insn >> 12) & 31;
+    return op == 0x1a || op == 0x1b ||
+           (!(insn & (1u << 23)) && (op == 0x1c || op == 0x1d));
+}
+
 static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
     unsigned rd = insn & 31, rn = (insn >> 5) & 31;
     u32 vclass = ~0u;
@@ -338,11 +346,11 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
             (U == 1 && opc == 0x0d && !((insn >> 23) & 1)))
             vclass = VC_FPAIRS;
     } else if ((insn & 0xDF3E0C00u) == 0x5E200800u) {
-        /* AdvSIMD scalar two-reg misc (S/D page): FRECPE/FRSQRTE/FRECPX.
-         * The lane converts and compares-with-zero stay helpers. */
+        /* AdvSIMD scalar two-reg misc (S/D page). */
         unsigned U = (insn >> 29) & 1, opc = (insn >> 12) & 0x1f;
-        if (((insn >> 23) & 1) == 1 &&
-            (opc == 0x1d || (opc == 0x1f && U == 0)))
+        if (fe_lane_convert(insn))
+            vclass = VC_LANECVT;
+        else if (((insn >> 23) & 1) && (opc == 0x1d || (opc == 0x1f && !U)))
             vclass = VC_FSMISC;
     } else if ((insn & 0xDF7E0C00u) == 0x5E780800u) {
         /* AdvSIMD scalar two-reg misc, FP16 page: the half estimates. */
@@ -388,11 +396,13 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
         /* The FP page of the group (simd_two_misc_fp: opcodes 0x0c-0x0f and
          * 0x16+, keyed U:hsz:opc). Guard sz==1 && Q==0: a replayed .1d word
          * is UNDEFINED on real silicon while the interpreter's quirk is to
-         * compute one lane — the helper keeps the engines agreeing there.
-         * The int<->FP converts and URECPE/URSQRTE stay helpers. */
+         * compute one lane — the helper keeps the engines agreeing there. */
         if (((opc17 >= 0x0c && opc17 <= 0x0f) || opc17 >= 0x16) &&
             !(opc17 == 0x16 || opc17 == 0x17)) {
-            if (!((size & 1) && !Q)) {
+            if ((size & 1) && !Q) return 0;
+            if (fe_lane_convert(insn))
+                vclass = VC_LANECVT;
+            else {
                 switch ((U << 6) | (((insn >> 23) & 1) << 5) | opc17) {
                     case 0x2f: case 0x6f: case 0x7f: /* FABS/FNEG/FSQRT */
                     case 0x18: case 0x38: case 0x58: /* FRINTN/P/A */
