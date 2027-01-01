@@ -40,6 +40,9 @@ struct Process : Machine {
     Binder::Reader binderReader{};
     std::vector<std::shared_ptr<Events>> eventSources;
     u64 waitToken() const {
+        // Timer and futex sleepers wake explicitly or on their own deadlines.
+        if (wait == Wait::Futex || wait == Wait::Timer)
+            return 0;
         // A blocked BINDER_WRITE_READ only observes its Binder queues
         // and descriptor closures. Pollers can also watch unrelated I/O.
         if (wait == Wait::Binder)

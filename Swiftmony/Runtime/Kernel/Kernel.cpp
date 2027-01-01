@@ -257,8 +257,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                             p.dispatch();
                         else
                             p.waitRevision = p.waitToken();
-                    } else if ((changed && p.wait != Process::Wait::Timer && p.wait != Process::Wait::Futex &&
-                                (p.wait != Process::Wait::Signal || p.cpu.x[8] == 137)) ||
+                    } else if ((changed && (p.wait != Process::Wait::Signal || p.cpu.x[8] == 137)) ||
                                (p.wakeTime && p.wakeTime <= now()))
                         p.dispatch();
                 }
