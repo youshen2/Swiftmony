@@ -271,7 +271,9 @@ static int ra_map_clean(BE *be, int v) {
 static void vra_sync_all(BE *be);
 static void vra_inval_all(BE *be);
 static void sync_all(BE *be) {
-    for (int v = 0; v < VREG_N; v++)
+    /* At instruction boundaries only architectural registers are live.
+     * Mid-instruction exits still spill temporaries in slow_store_dirty. */
+    for (int v = 0; v <= VREG_SP; v++)
         if (be->v2h[v] >= 0 && be->dirty[v]) { v_store(be, v); be->dirty[v] = 0; }
     vra_sync_all(be);
 }
@@ -383,14 +385,11 @@ static void load_tables(Emit *e) {
     ei(e, enc_ldstp64(1, 0, REG_TARGETS, REG_CODE, 27, offsetof(JitEnv, targets)));
 }
 
-/* Keep the count in a callee-saved register across chained blocks. A helper
- * can observe the architectural counter or retire an instruction itself. */
-static void call_helper(Emit *e) {
-    ei(e, enc_str(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
-    ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
-    ei(e, enc_blr(16));
-    load_tables(e);
-    ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
+/* Each cold call site only needs a BL. The thunk preserves its return
+ * address in the entry frame while the helper owns x30. */
+static void call_helper(BE *be) {
+    Emit *e = be->e;
+    ei(e, enc_b(be->env->call_rx - e->rx) | 0x80000000u);
 }
 
 static void icount_add(BE *be, u32 n) {
@@ -444,8 +443,7 @@ static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
         fwd_here(e, miss);
     }
     guest_address(be, 16, target_pc);
-    if (local) ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
-    b_to(e, local ? be->env->epilogue_rx : be->env->chain_rx);
+    b_to(e, local ? be->env->save_pc_rx : be->env->chain_rx);
 }
 
 static void exit_plain(BE *be, u32 icnt) {
@@ -460,7 +458,7 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
      * every register generated code can touch (x86 pushes its whole pool
      * the same way). */
     env->enter = (u32 (*)(JitEnv *, const u8 *))(uintptr_t)e->rx;
-    ei(e, enc_ldstp64(0, 1, 29, 30, 31, -96));    /* stp x29,x30,[sp,#-96]! */
+    ei(e, enc_ldstp64(0, 1, 29, 30, 31, -112));    /* stp x29,x30,[sp,#-112]! */
     ei(e, 0x910003FDu);                           /* mov x29, sp            */
     ei(e, enc_ldstp64(0, 0, 19, 20, 31, 16));
     ei(e, enc_ldstp64(0, 0, 21, 22, 31, 32));
@@ -478,6 +476,8 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
 
     env->chain_rx = e->rx;
     emit_chain(e);
+    env->save_pc_rx = e->rx;
+    ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
     env->epilogue_rx = e->rx;
     ei(e, enc_movz(0, 0, 0, 0));                  /* ordinary exit */
     env->svc_rx = e->rx;                         /* preserve the SVC word */
@@ -487,8 +487,17 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     ei(e, enc_ldstp64(1, 0, 23, 24, 31, 48));
     ei(e, enc_ldstp64(1, 0, 25, 26, 31, 64));
     ei(e, enc_ldstp64(1, 0, 27, 28, 31, 80));
-    ei(e, enc_ldstp64(1, 2, 29, 30, 31, 96));     /* ldp x29,x30,[sp],#96   */
+    ei(e, enc_ldstp64(1, 2, 29, 30, 31, 112));     /* ldp x29,x30,[sp],#112   */
     ei(e, 0xD65F03C0u);                           /* ret (w0 = exit id)     */
+    env->call_rx = e->rx;
+    ei(e, enc_str(3, 30, 31, 96));
+    ei(e, enc_str(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
+    ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
+    ei(e, enc_blr(16));
+    load_tables(e);
+    ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
+    ei(e, enc_ldr(3, 30, 31, 96));
+    ei(e, 0xD65F03C0u);                           /* ret to generated code */
 }
 
 /* ---- block body ---- */
@@ -570,7 +579,6 @@ static void emit_chain(Emit *e) {
     fwd_here(e, stale);
     fwd_here(e, empty);
     fwd_here(e, miss);
-    ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
 }
 /* add/sub Xd,Xn,#imm12 (optionally <<12). Returns 0 if not encodable. */
 static int enc_addsub_imm(Emit *e, int sub, unsigned rd, unsigned rn, u64 imm) {
@@ -820,7 +828,7 @@ static void emit_memory_exit(BE *be, const MemoryExit *m) {
         ei(e, enc_movz(0, arg + 1, o->aux & 0xffff, 0));
         if (o->aux >> 16) ei(e, enc_movk(0, arg + 1, o->aux >> 16, 1));
         ei(e, enc_ldr(3, 16, 27, hoff));
-        call_helper(e);
+        call_helper(be);
         u8 *ok = cbz_fwd(e, 0, 0);
         exit_plain(be, o->icnt);
         fwd_here(e, ok);
@@ -1031,7 +1039,7 @@ static void vop_slowpath2(BE *be, const IROp *o, u8 *slow, u8 *slow2, int res) {
     ei(e, enc_movz(0, 2, (u32)o->imm & 0xffff, 0));
     ei(e, enc_movk(0, 2, ((u32)o->imm >> 16) & 0xffff, 1));
     ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, helper_exec1)));
-    call_helper(e);
+    call_helper(be);
     u8 *ok = cbz_fwd(e, 0, 0);
     exit_plain(be, o->icnt);
     fwd_here(e, ok);
@@ -1873,7 +1881,7 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
     ei(e, enc_movz(0, 2, (u32)o->imm & 0xffff, 0));
     ei(e, enc_movk(0, 2, ((u32)o->imm >> 16) & 0xffff, 1));
     ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, helper_exec1)));
-    call_helper(e);
+    call_helper(be);
     u8 *ok = cbz_fwd(e, 0, 0);
     exit_plain(be, o->icnt);
     fwd_here(e, ok);
@@ -1916,8 +1924,7 @@ int be_emit_block(Emit *e, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
     if (e->overflow) return -1;
     fwd_here(e, cold);
     guest_address(&be, 16, b->pc);
-    ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
-    exit_plain(&be, 0);
+    b_to(e, env->save_pc_rx);
     for (MemoryExit *m = exits; m != be.next_exit && !e->overflow; ++m)
         emit_memory_exit(&be, m);
     return e->overflow ? -1 : 0;
@@ -1933,7 +1940,7 @@ static void emit_call1(BE *be, const IROp *o) {
     ei(e, enc_movz(0, 2, o->aux & 0xffff, 0));    /* w2 = insn */
     ei(e, enc_movk(0, 2, o->aux >> 16, 1));
     ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, helper_exec1)));
-    call_helper(e);
+    call_helper(be);
     u8 *cont = cbz_fwd(e, 0, 0);                  /* cbz w0, cont */
     exit_plain(be, o->icnt);
     fwd_here(e, cont);
