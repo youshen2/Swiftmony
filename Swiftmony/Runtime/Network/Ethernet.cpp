@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Virtual Ethernet adapted from Droidmony/runtime/net.cc. DHCP and ARP stay in
+// the guest, even for SOCK_RAW. They never open a host packet socket.
+#include "Ethernet.hpp"
+#include "../Kernel/Process.hpp"
+#include <sys/ioctl.h>
+
+using Bytes = File::Bytes;
+Ethernet::Ethernet(Scratch &scratch) {
+    for (auto dir : {"/sys/class/net", "/sys/devices/virtual/net"})
+        scratch.nodes[dir] = {S_IFDIR | 0755, {}};
+    for (bool wan : {false, true}) {
+        std::string name = wan ? "eth0" : "lo";
+        auto path = "/sys/devices/virtual/net/" + name;
+        scratch.nodes[path] = {S_IFDIR | 0755, {}};
+        scratch.putText("/sys/class/net/" + name, "../../devices/virtual/net/" + name, S_IFLNK | 0777);
+        scratch.putText(path + "/subsystem", "../../../../class/net", S_IFLNK | 0777);
+        scratch.putText(path + "/address", wan ? "02:53:4d:00:02:0f\n" : "00:00:00:00:00:00\n");
+        scratch.putText(path + "/flags", wan ? "0x1003\n" : "0x9\n");
+        scratch.putText(path + "/type", wan ? "1\n" : "772\n");
+        scratch.putText(path + "/mtu", wan ? "1500\n" : "65536\n");
+        scratch.putText(path + "/operstate", wan ? "up\n" : "unknown\n");
+        scratch.putText(path + "/carrier", "1\n");
+        scratch.putText(path + "/ifindex", wan ? "2\n" : "1\n");
+        scratch.putText(path + "/uevent", "INTERFACE=" + name + "\nIFINDEX=" + (wan ? "2\n" : "1\n"));
+    }
+}
+
+namespace {
+struct IfReq {
+    char name[16];
+    union {
+        int value;
+        u16 flags;
+        u8 data[24];
+    };
+};
+static_assert(sizeof(IfReq) == 40);
+void addressOf(IfReq &r, Ethernet::IP ip) {
+    r.value = 2;
+    memcpy(r.data + 4, ip.data(), 4);
+}
+constexpr Ethernet::IP loopback{127, 0, 0, 1};
+} // namespace
+int InternetSocket::control(Process &p, Endpoint &s) {
+    auto cmd = u32(p.cpu.x[1]);
+    auto arg = p.cpu.x[2];
+    auto &net = *p.kernel->ethernet;
+    if (cmd == 0x541b) {
+        u32 queued = s.messages.empty() ? 0 : u32(s.messages.front().data.size() - s.messages.front().offset);
+        if (s.internet && s.internet->fd >= 0 && (s.type == 1 || !queued)) {
+            int pending = 0;
+            if (!ioctl(s.internet->fd, FIONREAD, &pending) && pending > 0)
+                queued += pending;
+        }
+        p.put(arg, &queued, 4);
+        return 0;
+    }
+    if (cmd == 0x5421) {
+        auto &flags = p.table->files.at((int)p.cpu.x[0])->flags;
+        flags = (flags & ~0x800) | (p.get<int>(arg) ? 0x800 : 0);
+        return 0;
+    }
+    if (cmd == 0x8912) {
+        struct Config {
+            int size, pad;
+            u64 data;
+        };
+        auto c = p.get<Config>(arg);
+        IfReq list[2] = {{"lo", {}}, {"eth0", {}}};
+        addressOf(list[0], loopback);
+        addressOf(list[1], Ethernet::ip);
+        int n = 1 + int(net.assigned);
+        if (c.data) {
+            n = std::clamp(c.size / int(sizeof(IfReq)), 0, n);
+            p.put(c.data, list, n * sizeof(IfReq));
+        }
+        c.size = n * sizeof(IfReq);
+        p.put(arg, &c, sizeof c);
+        return 0;
+    }
+    if (cmd < 0x8910 || cmd > 0x89ff)
+        return -25;
+    auto req = p.get<IfReq>(arg);
+    if (cmd == 0x8910) {
+        if (req.value != 1 && req.value != 2)
+            return -19;
+        strcpy(req.name, req.value == 1 ? "lo" : "eth0");
+        p.put(arg, &req, sizeof req);
+        return 0;
+    }
+    bool wan = strncmp(req.name, "eth0", 16) == 0;
+    if (!wan && strncmp(req.name, "lo", 16))
+        return -19;
+    switch (cmd) {
+    case 0x8913:
+        req.flags = wan ? (net.up ? 0x1043 : 0x1002) : 0x49;
+        break;
+    case 0x8914:
+        if (wan)
+            net.link(req.flags & 1);
+        return 0;
+    case 0x8915:
+        if (wan && !net.assigned)
+            return -99;
+        addressOf(req, wan ? Ethernet::ip : loopback);
+        break;
+    case 0x8916:
+        if (wan)
+            net.address(req.data[4] != 0);
+        return 0;
+    case 0x8919:
+        addressOf(req, wan ? Ethernet::IP{10, 0, 2, 255} : Ethernet::IP{});
+        break;
+    case 0x891b:
+        addressOf(req, wan ? Ethernet::mask : Ethernet::IP{255, 0, 0, 0});
+        break;
+    case 0x891c:
+    case 0x8922:
+        return 0;
+    case 0x8921:
+        req.value = wan ? 1500 : 65536;
+        break;
+    case 0x8927: {
+        req.flags = wan ? 1 : 772;
+        auto hw = wan ? Ethernet::mac : Ethernet::MAC{};
+        memcpy(req.data + 2, hw.data(), 6);
+        break;
+    }
+    case 0x8933:
+        req.value = wan ? 2 : 1;
+        break;
+    default:
+        return -25;
+    }
+    p.put(arg, &req, sizeof req);
+    return 0;
+}
+
+Bytes Ethernet::dhcp(const Bytes &request, size_t offset) {
+    if (request.size() < offset + 240 || request[offset] != 1)
+        return {};
+    auto q = request.data() + offset;
+    int type = 0;
+    for (size_t i = 240; i < request.size() - offset;) {
+        auto tag = q[i++];
+        if (!tag)
+            continue;
+        if (tag == 255 || i == request.size() - offset)
+            break;
+        size_t n = q[i++];
+        if (i + n > request.size() - offset)
+            break;
+        if (tag == 53 && n == 1)
+            type = q[i];
+        i += n;
+    }
+    if (type != 1 && type != 3)
+        return {};
+    Bytes result(300);
+    auto r = result.data();
+    memcpy(r, q, 12);
+    r[0] = 2;
+    memcpy(r + 16, ip.data(), 4);
+    memcpy(r + 20, gateway.data(), 4);
+    memcpy(r + 28, q + 28, 16);
+    memcpy(r + 236, q + 236, 4);
+    auto w = r + 240;
+    auto option = [&](u8 id, auto value) {
+        *w++ = id;
+        *w++ = sizeof value;
+        memcpy(w, &value, sizeof value);
+        w += sizeof value;
+    };
+    option(53, u8(type == 1 ? 2 : 5));
+    option(54, gateway);
+    option(51, __builtin_bswap32(86400));
+    option(1, mask);
+    option(3, gateway);
+    option(6, resolver);
+    *w = 255;
+    return result;
+}
+
+int Ethernet::packet(Endpoint &socket, const Bytes &data) {
+    size_t offset = socket.type == 3 ? 14 : 0;
+    if (data.size() < offset + 28)
+        return int(data.size());
+    auto b = data.data() + offset;
+    Bytes result;
+    u16 proto = 0;
+    if (b[0] == 0x45 && b[9] == 17 && !b[22] && b[23] == 67) {
+        auto lease = dhcp(data, offset + 28);
+        if (lease.empty())
+            return int(data.size());
+        proto = 0x0800;
+        result.resize(28);
+        result.insert(result.end(), lease.begin(), lease.end());
+        u16 size = u16(result.size());
+        result[0] = 0x45;
+        result[2] = size >> 8;
+        result[3] = u8(size);
+        result[8] = 64;
+        result[9] = 17;
+        memcpy(result.data() + 12, gateway.data(), 4);
+        memcpy(result.data() + 16, ip.data(), 4);
+        u32 checksum = 0;
+        for (int i = 0; i < 20; i += 2)
+            checksum += u32(result[i]) << 8 | result[i + 1];
+        while (checksum >> 16)
+            checksum = (checksum & 65535) + (checksum >> 16);
+        result[10] = u8(~checksum >> 8);
+        result[11] = u8(~checksum);
+        result[21] = 67;
+        result[23] = 68;
+        result[24] = (size - 20) >> 8;
+        result[25] = u8(size - 20);
+    } else if (b[1] == 1 && b[7] == 1 &&
+               (!memcmp(b + 24, gateway.data(), 4) || !memcmp(b + 24, resolver.data(), 4))) {
+        proto = 0x0806;
+        result.assign(b, b + 28);
+        result[7] = 2;
+        memcpy(result.data() + 8, gatewayMac.data(), 6);
+        memcpy(result.data() + 14, b + 24, 4);
+        memcpy(result.data() + 18, b + 8, 10);
+    } else
+        return int(data.size());
+    struct LinkAddress {
+        u16 family, protocol;
+        int index;
+        u16 type;
+        u8 direction, length;
+        MAC sender;
+        u16 pad;
+    };
+    LinkAddress from{17, __builtin_bswap16(proto), 2, 1, 0, 6, gatewayMac, 0};
+    // A DHCP client may close the sending socket immediately and listen on a
+    // separate socket bound to ETH_P_IP. Dispatch by protocol and interface.
+    std::erase_if(packetSockets, [&](const auto &ref) {
+        auto peer = ref.lock();
+        if (!peer)
+            return true;
+        auto &channel = *peer->internet;
+        if ((channel.protocol != from.protocol && channel.protocol != 0x300) || peer->messages.size() >= 1024)
+            return false;
+        if (channel.local.size() >= 8) {
+            int index;
+            memcpy(&index, channel.local.data() + 4, 4);
+            if (index && index != 2)
+                return false;
+        }
+        Packet response;
+        response.source.assign(reinterpret_cast<const char *>(&from), sizeof from);
+        if (peer->type == 3) {
+            response.data.resize(14);
+            memcpy(response.data.data(), mac.data(), 6);
+            memcpy(response.data.data() + 6, gatewayMac.data(), 6);
+            memcpy(response.data.data() + 12, &from.protocol, 2);
+        }
+        response.data.insert(response.data.end(), result.begin(), result.end());
+        peer->queued += response.data.size();
+        peer->messages.push_back(std::move(response));
+        return false;
+    });
+    return int(data.size());
+}

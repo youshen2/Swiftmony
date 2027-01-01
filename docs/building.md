@@ -1,0 +1,36 @@
+# Building Swiftmony
+
+Use Xcode 27.3 on an Apple silicon Mac. The iOS deployment target is 17.0. The [Xcode project](../Swiftmony.xcodeproj) includes the ARM64 runtime and the compiled [guest drivers](../Drivers/Images).
+
+## Run the app
+
+1. Open `Swiftmony.xcodeproj`, choose **Swiftmony** and select an iPhone or iPad destination. For a physical device, choose your development team under **Signing & Capabilities** and set a unique bundle identifier.
+2. Run the app with signing enabled so it can use the Keychain. Select **Release** in the scheme for longer sessions. The interpreter works without JIT permissions.
+3. Select a model to download its update or use **从文件导入** (Import from Files) to open a full HOTA ZIP. Use firmware you trust and are authorized to run. The installer checks partition data against the digests inside the package.
+4. Keep the app in the foreground through extraction and the first boot. Allow room for the ZIP, the extracted images and user data. For example, the Pura 70 Pro+ needs about 7.1 GB for the download and 8 GB for its images.
+
+To build the simulator app from the project root, run
+
+```sh
+xcodebuild -project Swiftmony.xcodeproj -scheme Swiftmony \
+  -configuration Release -destination 'generic/platform=iOS Simulator' build
+```
+
+## Start a container
+
+Open a container and select **启动系统** (Start system). To allow public internet access, turn on **允许系统联网** before starting. Networking is off by default. When enabled, the firmware and its apps can send device identifiers and diagnostics. The virtual Ethernet adapter filters local addresses. DNS uses the system resolver, falling back to Cloudflare DNS over HTTPS when only benchmark addresses in `198.18.0.0/15` are returned.
+
+Use **Stop** in the bottom toolbar and wait for saving to finish. The app compresses and encrypts the writable system data with Apple Encrypted Archive and replaces the previous archive atomically. The key is tied to the device. Forcing the app to quit loses changes since the last save. Deleting a container deletes its archive and key.
+
+For a standalone command, open **命令行** (Shell) and enter `uname -a` or `ls /system/bin | grep ^init`. Each invocation starts a fresh process environment.
+
+## Rebuild the guest drivers
+
+This step is only needed for driver development. Install Clang, Clang++, LLD (`ld.lld`), Python 3, curl, tar and the OpenSSL 3.6 headers. Set `OPENSSL_INCLUDE` to the directory containing `openssl/evp.h` if it is outside `/opt/homebrew/opt/openssl@3/include`.
+
+```sh
+sh Drivers/build.sh
+python3 Drivers/Software/build.py
+```
+
+The shell script builds the buffer allocator, display compositor, graphics bridge and video decoder. The Python script downloads and checks the pinned archives in [sources.lock](../Drivers/Software/sources.lock), generates HDF interfaces and builds the software providers. Pass `--cache PATH` to reuse source archives or `--output PATH` to inspect the generated objects in a separate directory. Rebuild the Xcode target to embed the updated drivers.

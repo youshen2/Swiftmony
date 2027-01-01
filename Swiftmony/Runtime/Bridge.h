@@ -1,0 +1,41 @@
+#ifndef SWIFTMONY_BRIDGE_H
+#define SWIFTMONY_BRIDGE_H
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef bool (^SMProgress)(uint64_t bytes);
+typedef void (^SMEntry)(const char *name, uint32_t mode, uint64_t size);
+typedef void (^SMLog)(const char *text);
+
+typedef struct SMDevice SMDevice;
+typedef struct {
+    uint64_t instructions, transactions, frames;
+    uint32_t processes, threads, packagesOpened, verifiedFiles;
+    bool jit, restoring, saving;
+    bool parameters, manager, graphics, display;
+    bool appSpawn, framework, bundles, bundleManager, account, windowManager, lockScreen, launcher,
+        hasContent;
+} SMState;
+typedef void (^SMFrame)(const uint8_t *rgba, uint32_t width, uint32_t height);
+
+SMDevice *sm_device_create(void);
+void sm_device_destroy(SMDevice *device);
+void sm_device_network(SMDevice *device, bool enabled);
+SMState sm_device_read(SMDevice *device, uint64_t previousFrame, SMFrame frame);
+void sm_device_touch(SMDevice *device, float x, float y, bool down);
+void sm_device_key(SMDevice *device, uint16_t code, bool down);
+char *sm_boot(SMDevice *device, const char *directory, const char *model, const char *serial,
+              const uint8_t *storageKey, SMProgress keepGoing, SMLog output);
+
+// All paths except 'directory' are guest paths. Returned errors belong to the caller.
+char *sm_list(const char *directory, const char *path, SMEntry visit);
+char *sm_execute(const char *directory, const char *model, const char *serial, const char *path,
+                 const char *arguments, SMProgress keepGoing, SMLog output);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

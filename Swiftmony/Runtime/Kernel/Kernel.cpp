@@ -1,0 +1,277 @@
+#define __STDC_WANT_LIB_EXT1__ 1
+#include "Process.hpp"
+#include "../Devices/Display.hpp"
+#include "Binder.hpp"
+#include "../Filesystem/SystemData.hpp"
+#include <thread>
+
+Kernel::Kernel() {
+    arc4random_buf(mainKey.data(), mainKey.size());
+    arc4random_buf(authKey.data(), authKey.size());
+}
+
+Kernel::~Kernel() {
+    memset_s(mainKey.data(), mainKey.size(), 0, mainKey.size());
+    memset_s(authKey.data(), authKey.size(), 0, authKey.size());
+}
+
+u64 Kernel::freeKiB() const {
+    u64 used = 0;
+    for (auto &[id, task] : tasks)
+        if (id == task->pid)
+            used += task->vm->modified.size() * 4;
+    if (!tasks.empty())
+        used += ((512ull << 20) - *tasks.begin()->second->scratch->available) / 1024;
+    return memoryKiB - std::min(used, memoryKiB);
+}
+
+Process *Kernel::find(int pid) {
+    auto it = tasks.find(pid);
+    if (it != tasks.end() && !it->second->exited && it->second->pid == pid)
+        return it->second.get();
+    for (auto &[_, p] : tasks)
+        if (!p->exited && p->pid == pid)
+            return p.get();
+    return nullptr;
+}
+
+void Process::finishWait(s64 result) {
+    if (wait == Wait::Futex && !piOwner)
+        kernel->futexWaiters.erase({futex, tid});
+    if (piOwner) {
+        auto it = kernel->tasks.find(std::exchange(piOwner, 0));
+        if (it != kernel->tasks.end())
+            it->second->inheritPriority();
+    }
+    cpu.x[0] = result;
+    wait = Wait::None;
+    deadline = wakeTime = 0;
+    futex = {};
+    waitRevision = 0;
+}
+
+void Process::dispatch() {
+    wait = Wait::None;
+    wakeTime = 0;
+    auto nr = cpu.x[8];
+    s64 result;
+    try {
+        result = filter ? filteredCall() : syscall();
+    } catch (const std::out_of_range &) {
+        result = -14;
+    } catch (const std::system_error &e) {
+        switch (e.code().value()) {
+        case ENOENT:
+            result = -2;
+            break;
+        case ENOTDIR:
+            result = -20;
+            break;
+        case ELOOP:
+            result = -40;
+            break;
+        default:
+            result = -5;
+        }
+    }
+    if (wait == Wait::None) {
+        finishWait(result);
+        switch (nr) {
+        case 21:
+        case 24:
+        case 29:
+        case 35:
+        case 57:
+        case 63:
+        case 64:
+        case 65:
+        case 66:
+        case 68:
+        case 86:
+        case 93:
+        case 94:
+        case 129:
+        case 130:
+        case 131:
+        case 200:
+        case 201:
+        case 202:
+        case 203:
+        case 206:
+        case 207:
+        case 210:
+        case 211:
+        case 212:
+        case 220:
+        case 221:
+        case 242:
+        case 243:
+        case 269:
+        case 138:
+        case 240:
+        case 424:
+        case 435:
+            if (result >= 0)
+                ++kernel->revision;
+            break;
+        }
+    } else
+        waitRevision = kernel->revision;
+}
+
+void Process::terminate(int code, bool all) {
+    for (auto &[id, task] : kernel->tasks) {
+        if (id != tid && (!all || task->pid != pid))
+            continue;
+        task->status = code;
+        task->exited = true;
+        task->releaseMutexes();
+        if (task->clearTid) {
+            int zero = 0;
+            if (task->transfer(task->clearTid, &zero, 4, true, Write))
+                kernel->wake(task->keyFor(task->clearTid, false), 1);
+        }
+    }
+}
+
+void Kernel::reap() {
+    std::set<int> reaped;
+    for (auto it = tasks.begin(); it != tasks.end();) {
+        auto &p = *it->second;
+        if (!p.exited) {
+            ++it;
+            continue;
+        }
+        bool last = !find(p.pid) && reaped.insert(p.pid).second;
+        for (auto &driver : binders)
+            if (driver)
+                driver->exit(p.pid, p.tid, last);
+        if (last) {
+            auto parent = find(p.group->parent);
+            if (parent) {
+                int sig = p.group->exitSignal;
+                if (sig == 17 && (*parent->group->actions)[17].handler != 1)
+                    parent->group->children.emplace(p.pid, ChildStatus{p.status, p.uid});
+                if (sig > 0 && sig <= 64)
+                    signal(parent->pid, sig);
+                if (parent->vforkChild == p.pid)
+                    parent->vforkChild = 0;
+            }
+            for (auto &[_, task] : tasks)
+                if (task->group->parent == p.pid)
+                    task->group->parent = 1;
+            for (auto &[_, items] : locks)
+                std::erase_if(items, [&](auto &l) { return l.pid == p.pid; });
+        }
+        ++revision;
+        it = tasks.erase(it);
+    }
+}
+
+// Every guest thread owns CPU state. The only scheduling boundaries are instruction
+// quanta, explicit yields and blocking system calls. No host fork or guest host-FD access.
+void Kernel::run(std::unique_ptr<Process> root) {
+    auto progress = root->running;
+    auto output = root->output;
+    tasks[1] = std::move(root);
+    int code = 0;
+    u64 nextStats = 0;
+    while (!tasks.empty()) {
+        if (device->inputReady)
+            deliverInput();
+        if (instructions >= nextStats) {
+            device->update(*this);
+            if (data && !data->installed && device->state.account)
+                data->save(*tasks.begin()->second);
+            nextStats = instructions + 4000000;
+        }
+        if (!progress(instructions)) {
+            if (!data)
+                throw std::runtime_error("已停止执行");
+            if (device->state.account)
+                data->save(*tasks.begin()->second);
+            return;
+        }
+        bool active = false, haveExit = false;
+        u64 next = now() + 10000000;
+        int lastId = tasks.rbegin()->first;
+        for (auto &[tid, ptr] : tasks) {
+            if (tid > lastId)
+                break;
+            auto &p = *ptr;
+            if (p.exited) {
+                haveExit = true;
+                continue;
+            }
+            if (p.vforkChild || (p.frozen && !((p.pending | p.group->pending) & (1ull << 8))))
+                continue;
+            try {
+                if (p.pid == tid && !p.group->timers.empty())
+                    p.fireTimers(next);
+                if (p.pending || p.group->pending)
+                    p.deliverSignal();
+                if (!p.exited && p.wait != Process::Wait::None) {
+                    bool changed = p.waitRevision != revision;
+                    if (p.timeout()) {
+                        if (p.wait == Process::Wait::Futex)
+                            p.finishWait(-110);
+                        else if (p.wait == Process::Wait::Timer)
+                            p.finishWait(0);
+                        else
+                            p.dispatch();
+                    } else if (changed && p.wait == Process::Wait::Binder) {
+                        auto fd = p.table->get((int)p.cpu.x[0]);
+                        if (!fd || fd->binderIndex < 0 || binder(fd->binderIndex).readable(p))
+                            p.dispatch();
+                        else
+                            p.waitRevision = revision;
+                    } else if ((changed && p.wait != Process::Wait::Timer && p.wait != Process::Wait::Futex &&
+                                (p.wait != Process::Wait::Signal || p.cpu.x[8] == 137)) ||
+                               (p.wakeTime && p.wakeTime <= now()))
+                        p.dispatch();
+                }
+                if (!p.exited && p.wait == Process::Wait::None) {
+                    active = true;
+                    unsigned core = p.processor();
+                    p.sliceStart = p.cpu.icount;
+                    p.counterOrigin = now();
+                    activeCPU = &p;
+                    p.runSlice();
+                    activeCPU = nullptr;
+                    instructions += p.cpu.icount - p.sliceStart;
+                    // Time spent by the host interpreter must not expire guest watchdogs.
+                    elapsed += p.sliceNanoseconds();
+                    busyTime[core] += p.sliceNanoseconds();
+                    p.group->cpuTime += p.sliceNanoseconds();
+                }
+                for (auto expiry : {p.deadline, p.wakeTime})
+                    if (expiry && next > expiry)
+                        next = expiry;
+            } catch (const std::exception &e) {
+                activeCPU = nullptr;
+                if (p.pid == 1)
+                    throw;
+                p.log("[pid=" + std::to_string(p.pid) + " tid=" + std::to_string(tid) + "] " + p.program +
+                      " · " + e.what() + "\n");
+                p.terminate(11, true);
+            }
+            if (p.exited) {
+                if (p.pid == 1)
+                    code = p.status;
+                haveExit = true;
+            }
+        }
+        if (haveExit) {
+            reap();
+            if (!find(1))
+                break;
+        } else if (!active && next > now()) {
+            auto wait = std::chrono::nanoseconds(next - now());
+            std::this_thread::sleep_for(wait);
+            elapsed += wait.count();
+        }
+    }
+    auto summary = "\n退出码 " + std::to_string(code & 127 ? 128 + (code & 127) : code >> 8) + "  ·  " +
+                   std::to_string(instructions) + " 条指令\n";
+    output(summary.c_str());
+}

@@ -1,0 +1,138 @@
+#pragma once
+#include "../Bridge.h"
+#include "Kernel.hpp"
+#include "Handles.hpp"
+#include "../Filesystem/Mounts.hpp"
+#include <set>
+#include <sstream>
+
+struct SyscallFilter;
+struct Process : Machine {
+    Volume volume;
+    std::shared_ptr<Scratch> scratch = std::make_shared<Scratch>();
+    std::string program, model, serial;
+    u64 argvStart = 0, envStart = 0, envEnd = 0;
+    SMLog output;
+    SMProgress running;
+    int status = 0;
+    bool exited = false;
+    std::shared_ptr<DescriptorTable> table = std::make_shared<DescriptorTable>();
+    std::shared_ptr<Storage> contents(Descriptor &file);
+    s64 socketCall();
+    s64 eventCall();
+    s64 notificationCall();
+    s64 copyFile();
+    int ready(const GuestHandle &handle);
+    s64 transferSocket(const GuestHandle &handle);
+    Kernel *kernel = nullptr;
+    std::shared_ptr<Group> group = std::make_shared<Group>();
+    u64 now() const { return kernel->now(); }
+    enum class Wait { None, IO, Timer, Child, Futex, Signal, Binder };
+    Wait wait = Wait::None;
+    u64 deadline = 0, wakeTime = 0;
+    bool timeout() const { return deadline && now() >= deadline; }
+    s64 suspend(Wait reason, u64 duration = 0) {
+        if (!deadline && duration)
+            deadline = now() + duration;
+        wait = reason;
+        return 0;
+    }
+    Credential credentials() const { return {pid, uid, gid}; }
+    int uid = 0, gid = 0, nice = 0;
+    u64 affinity = Processor::online;
+    unsigned processor() const { return Processor::select(tid, affinity); }
+    u64 threadToken = 0, firstToken = 0;
+    u64 token() const { return threadToken ? threadToken : group->token; }
+    std::vector<int> groups;
+    std::map<std::string, std::string> membership;
+    std::string groupPath(const std::string &root) const;
+    std::string groupList() const;
+    std::string readControl(const std::string &path);
+    s64 writeControl(const std::string &path, std::string value);
+    int removeGroup(const std::string &path);
+    bool frozen = false;
+    u32 secureBits = 0, mask = 022;
+    int parentDeath = 0;
+    bool noNewPrivileges = false;
+    std::shared_ptr<const SyscallFilter> filter;
+    int trapData = -1;
+    s64 configureFilter(u64 operation, u64 flags, u64 arg);
+    s64 filteredCall();
+    u64 ambient = 0, boundingSet = (1ull << 41) - 1;
+    std::array<u32, 6> capabilities{UINT32_MAX, UINT32_MAX, 0, 511, 511, 0};
+    std::string label = "u:r:init:s0", execLabel, socketLabel, fileLabel;
+    s64 displayCall(Descriptor &d, u32 request, u64 address);
+    unsigned graphicsContext = 0;
+    s64 graphicsCall(u32 request, u64 address);
+    s64 videoCall(Descriptor &d, u32 request, u64 address);
+    s64 inputCall(Descriptor &d);
+    s64 identityCall();
+    s64 tokenCall(u32 request, u64 argument);
+    s64 permissionCall(int op, u64 argument);
+    s64 xattrCall();
+    int createNode(const std::string &path, u32 mode);
+    File boardFile(const std::string &path);
+    s64 verityCall(Descriptor &d, u32 command, u64 argument);
+    bool isKeyStore() const { return uid == 3510 && label == "u:r:huks_service:s0"; }
+    bool isUserAuth() const { return uid == 1088 && label == "u:r:useriam:s0"; }
+    File procFile(const std::string &path, bool follow);
+    s64 writeProc(const std::string &path, std::string value);
+    std::vector<File> listProc(const std::string &path);
+    std::set<u64> unhandled;
+    std::shared_ptr<MountNamespace> mounts = std::make_shared<MountNamespace>();
+    std::shared_ptr<Directories> directories = std::make_shared<Directories>();
+    unsigned network = 0;
+    void copyNamespace();
+    s64 mountCall();
+    int pid = 1, tid = 1, vforkChild = 0;
+    u64 clearTid = 0, waitRevision = 0, signalMask = 0, pending = 0;
+    SignalQueue signals;
+    SignalInfo takeSignal(int number);
+    u64 blocked = 0, savedMask = 0;
+    struct AltStack {
+        u64 base = 0;
+        u32 flags = 2, pad = 0;
+        u64 size = 0;
+        bool active(u64 sp) const { return base && sp >= base && sp - base < size; }
+    } signalStack;
+    bool yielded = false, suspending = false;
+    Futex futex;
+    u32 futexMask = ~0u;
+    int piOwner = 0, inheritedNice = 20;
+    u64 piQueued = 0;
+    int effectiveNice() const { return std::min(nice, inheritedNice); }
+    void inheritPriority();
+    s64 handOffPriority(Futex key, u64 address, int owner, bool died);
+    u64 robustList = 0;
+    std::string threadName;
+    std::shared_ptr<CPU> interrupted;
+    void runSlice();
+    void dispatch();
+    void finishWait(s64 result);
+    bool deliverSignal();
+    void terminate(int code, bool all);
+    Futex keyFor(u64 address, bool local);
+    void releaseMutexes();
+    s64 futexCall();
+    s64 lockCall();
+    s64 signalCall();
+    s64 cloneTask();
+    int openPidFD(int target, int flags);
+    s64 timeCall();
+    s64 timerCall();
+    void fireTimers(u64 &next);
+    void timerInfo(int sig, void *info, bool descriptor = false);
+    Process(const char *directory, const char *model, const char *serial, SMProgress keepGoing, SMLog output);
+    void load(const std::string &path, const std::string &arguments);
+    void log(const std::string &s);
+    std::string resolve(int base, u64 arg, bool follow = false, std::string *visible = nullptr);
+    std::string translate(const std::string &path, bool follow, std::string *visible = nullptr,
+                          int depth = 0);
+    File openFile(const std::string &path, bool follow = true);
+    s64 syscall();
+    s64 memoryCall();
+    s64 filesCall();
+    void startImage(const std::string &path, const std::vector<std::string> &argv,
+                    const std::vector<std::string> &environment, bool announce);
+    s64 processCall();
+};

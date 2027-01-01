@@ -1,0 +1,77 @@
+#pragma once
+#include "Volume.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+
+constexpr uint64_t pageSize = 4096, lastAddress = 1ull << 48;
+constexpr uint64_t down(uint64_t n) { return n & ~(pageSize - 1); }
+constexpr uint64_t up(uint64_t n) { return down(n + pageSize - 1); }
+
+// Large guest files use unlinked temporary mappings in the app's own directory.
+// The guest never supplies a host path or owns a host file descriptor.
+class PageData {
+    File::Bytes small;
+    uint8_t *mapping = nullptr;
+    size_t capacity = 0;
+    bool disk;
+    void release();
+
+  public:
+    explicit PageData(bool useDisk) : disk(useDisk) {}
+    PageData(const PageData &) = delete;
+    ~PageData() { release(); }
+    uint8_t *data() { return mapping ? mapping : small.data(); }
+    const uint8_t *data() const { return mapping ? mapping : small.data(); }
+    bool resize(size_t oldSize, size_t newSize);
+    void load(File::Bytes data);
+};
+
+// An open inode, independent of directory entries and descriptors. A partial last page
+// is zero-filled. MAP_SHARED, read and write all refer to these same bytes.
+struct Storage {
+    // A fresh identity for each immutable image page, independent of the
+    // allocator reusing its address when an ELF is unloaded.
+    uint64_t imagePage = 0;
+    PageData bytes;
+    std::map<uint32_t, File::Bytes> metadata;
+    uint64_t length = 0;
+    uint32_t seals = 0, access = 7;
+    File::Bytes verityDigest;
+    std::string name;
+    std::shared_ptr<size_t> available;
+    explicit Storage(File::Bytes data, bool disk = false) : bytes(disk), length(data.size()) {
+        if (disk) {
+            static std::atomic<uint64_t> sequence{1};
+            imagePage = sequence.fetch_add(up(length) / pageSize, std::memory_order_relaxed);
+        }
+        bytes.load(std::move(data));
+    }
+    explicit Storage(std::shared_ptr<size_t> budget, bool disk = false)
+        : bytes(disk), available(std::move(budget)) {}
+    explicit Storage(size_t emptySize) : bytes(false), length(emptySize) {
+        if (!bytes.resize(0, up(emptySize)))
+            throw std::bad_alloc();
+    }
+    File::Bytes read() const {
+        return length ? File::Bytes(bytes.data(), bytes.data() + length) : File::Bytes{};
+    }
+    Storage(const Storage &) = delete;
+    ~Storage() {
+        if (available)
+            *available += up(length);
+    }
+    bool resize(uint64_t n) {
+        if (!verityDigest.empty())
+            return false;
+        auto old = up(length);
+        if (!available || n > old + *available || !bytes.resize(old, up(n)))
+            return false;
+        *available = *available + old - up(n);
+        if (n < length && n < up(n))
+            memset(bytes.data() + n, 0, up(n) - n);
+        length = n;
+        return true;
+    }
+};

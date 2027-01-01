@@ -1,0 +1,37 @@
+Swiftmony uses the following open-source software.
+
+Droidmony by NarYuki and contributors
+https://github.com/NarYuki/Droidmony/tree/7462d243e5d536a1566c401c0d5c3d298159b46d
+AGPL-3.0. The firmware catalog, installer, image reader and container conventions
+have been adapted to Swift and C++ for iOS. The filesystem reader now retrieves
+files on demand from read-only partition images. The guest driver build also
+uses Droidmony's HDF ABI definitions, user-authentication transport adapter,
+OpenMAX IL decoder interface and type definitions. Swiftmony supplies the
+virtual display, input routing, VideoToolbox decoder, Ethernet transport
+and per-container software key storage.
+
+arm64emu-user by Sylirre, Copyright 2026 Sylirre
+https://github.com/sylirre/arm64emu-user/tree/90fe88ca71794d29eecddc4b8925d68b79a2c342
+Apache-2.0. Swiftmony incorporates the user-mode decoder, predecoder,
+floating-point and vector unit, system registers, CPU types, condition-code
+evaluation, JIT frontend, IR, AArch64 backend and memory helpers. Adaptations
+include Apple Clang and ARM intrinsics, a guest memory interface, cooperative
+instruction deadlines, page-local translation, checked cross-page chaining,
+shared predecode caching and Apple JIT write callbacks.
+
+OpenHarmony
+https://github.com/openharmony
+The guest images use code and interfaces from security_huks, drivers_peripheral,
+drivers_interface, drivers_hdf_core, commonlibrary_c_utils, hiviewdfx_hilog
+and third_party_bounds_checking_function. The versions and download locations
+are pinned in Drivers/Software/sources.lock. Drivers/Software/build.py generates
+HDF declarations and builds the software engines for the virtual board.
+These components use Apache-2.0, BSD-3-Clause (where offered for HDF) and
+MulanPSL-2.0. The Apache-2.0 text is included in arm64emu-user.txt.
+
+Guest build headers and interfaces
+https://musl.libc.org/ · musl 1.2.5
+https://libcxx.llvm.org/ · libc++ 15.0.7
+https://github.com/openssl/openssl · OpenSSL 3 headers, Apache-2.0
+https://registry.khronos.org/OpenGL/ · OpenGL ES 3.0 function declarations
+Additional copyright and license texts are included in Drivers.txt.

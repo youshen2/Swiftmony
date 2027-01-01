@@ -1,0 +1,241 @@
+#include "../Kernel/Process.hpp"
+#include "Display.hpp"
+#include "../Kernel/Binder.hpp"
+#include "PixelFormat.hpp"
+
+SMDevice *sm_device_create() { return new SMDevice(); }
+void sm_device_destroy(SMDevice *device) { delete device; }
+void sm_device_network(SMDevice *device, bool enabled) { device->network = enabled; }
+SMState sm_device_read(SMDevice *device, uint64_t previous, SMFrame frame) {
+    std::lock_guard guard(device->lock);
+    if (device->state.frames != previous && !device->front.empty())
+        frame(device->front.data(), SMDevice::mode.width, SMDevice::mode.height);
+    return device->state;
+}
+void sm_device_touch(SMDevice *device, float x, float y, bool down) {
+    std::lock_guard guard(device->lock);
+    SMDevice::Touch touch{(int)(std::clamp(x, 0.f, 1.f) * (SMDevice::mode.width - 1)),
+                          (int)(std::clamp(y, 0.f, 1.f) * (SMDevice::mode.height - 1)), down};
+    auto &queue = device->events;
+    if (down && queue.size() >= 2 && queue.back().down && !queue.back().key && queue[queue.size() - 2].down)
+        queue.back() = touch;
+    else {
+        if (queue.size() >= 256)
+            queue.pop_front();
+        queue.push_back(touch);
+    }
+    device->inputReady = true;
+}
+void sm_device_key(SMDevice *device, u16 code, bool down) {
+    std::lock_guard guard(device->lock);
+    if (device->events.size() >= 256)
+        device->events.pop_front();
+    device->events.push_back({0, 0, down, code});
+    device->inputReady = true;
+}
+
+void SMDevice::update(const Kernel &kernel) {
+    auto groups = std::count_if(kernel.tasks.begin(), kernel.tasks.end(),
+                                [](auto &e) { return e.first == e.second->pid; });
+    std::lock_guard guard(lock);
+    state.instructions = kernel.instructions;
+    state.transactions = kernel.transactions;
+    state.processes = (u32)groups;
+    state.threads = (u32)kernel.tasks.size();
+    state.packagesOpened = (u32)kernel.packagesOpened.size();
+    state.verifiedFiles = kernel.verifiedFiles;
+    state.jit = kernel.nativeBlocks.enabled();
+    state.parameters = kernel.parameters;
+    state.manager = kernel.binders[0] && kernel.binders[0]->manager;
+}
+
+namespace {
+using panel::Color;
+int bound(s64 n, int max) { return (int)std::clamp<s64>(n, 0, max); }
+} // namespace
+
+void SMDevice::bootEvent(const std::string &line) {
+    bool inserted = line.find("SAMGR: insert SA:") != std::string::npos;
+    if (inserted || line.find("SAMGR: rm DeadSA:") != std::string::npos) {
+        std::lock_guard guard(lock);
+        if (line.find("SA:401_") != std::string::npos)
+            state.bundleManager = inserted;
+        if (line.find("SA:4606_") != std::string::npos)
+            state.windowManager = inserted;
+        return;
+    }
+    // init also logs the names of its watchdogs before the services start.
+    // Accept notifications only from the parameter service and event resets.
+    auto key = line.find(" key: bootevent.");
+    bool ready = key != std::string::npos;
+    if (!ready)
+        key = line.find("UnsetBootEvent bootevent.");
+    if (key == std::string::npos || (ready && line.find("Handle set param") == std::string::npos))
+        return;
+    std::lock_guard guard(lock);
+    if (line.find("bootevent.appspawn.started", key) != std::string::npos)
+        state.appSpawn = ready;
+    if (line.find("bootevent.appfwk.ready", key) != std::string::npos)
+        state.framework = ready;
+    if (line.find("bootevent.bms.main.bundles.ready", key) != std::string::npos)
+        state.bundles = ready;
+    if (line.find("bootevent.account.ready", key) != std::string::npos)
+        state.account = ready;
+    if (line.find("bootevent.wms.ready", key) != std::string::npos)
+        state.windowManager = ready;
+    if (line.find("bootevent.lockscreen.ready", key) != std::string::npos)
+        state.lockScreen = ready;
+    if (line.find("bootevent.launcher.ready", key) != std::string::npos)
+        state.launcher = ready;
+}
+
+bool SMDevice::present(Process &p, const panel::Frame &frame) {
+    constexpr int w = mode.width, h = mode.height;
+    if (frame.count == 0 || frame.count > 64)
+        return false;
+    back.assign(w * h * 4, 0);
+    for (size_t i = 3; i < back.size(); i += 4)
+        back[i] = 255;
+    for (u32 i = 0; i < frame.count; ++i) {
+        auto &layer = frame.layers[i];
+        auto [fd, width, stride, height, size, format] = layer.image;
+        auto src = layer.source, dst = layer.destination;
+        if (dst.width <= 0 || dst.height <= 0)
+            continue;
+        auto file = p.table->get(fd);
+        panel::Pixels source;
+        if (fd >= 0) {
+            if (!file || !file->bytes || src.width <= 0 || src.height <= 0 ||
+                !source.attach(layer.image, file->bytes->bytes.data(), file->bytes->length))
+                return false;
+            // RenderService commonly supplies one opaque, precomposed RGBA layer.
+            if ((format == 11 || format == 12) && !layer.transform && layer.alpha == 255 &&
+                layer.blend <= 1 && !src.x && !src.y && !dst.x && !dst.y && width == w && height == h &&
+                src.width == w && src.height == h && dst.width == w && dst.height == h) {
+                for (int y = 0; y < h; ++y) {
+                    auto line = source.data + size_t(y) * stride;
+                    auto dest = back.data() + y * w * 4;
+                    for (int x = 0; x < w; ++x) {
+                        u32 rgba;
+                        memcpy(&rgba, line + 4 * x, 4);
+                        rgba |= 0xff000000u;
+                        memcpy(dest + 4 * x, &rgba, 4);
+                    }
+                }
+                continue;
+            }
+        }
+        int right = bound(s64(dst.x) + dst.width, w), bottom = bound(s64(dst.y) + dst.height, h);
+        auto sample = [](s64 n, int size, int limit) { return n * size / limit; };
+        for (int y = bound(dst.y, h); y < bottom; ++y) {
+            for (int x = bound(dst.x, w); x < right; ++x) {
+                Color color;
+                if (source.data) {
+                    s64 u = s64(x) - dst.x, v = s64(y) - dst.y;
+                    int dx = dst.width, dy = dst.height;
+                    if (layer.transform & 1) {
+                        std::swap(u, v);
+                        std::swap(dx, dy);
+                    }
+                    if (layer.transform == 2 || layer.transform == 3)
+                        u = dx - 1 - u;
+                    if (layer.transform == 1 || layer.transform == 2)
+                        v = dy - 1 - v;
+                    auto sx = sample(u, src.width, dx) + src.x, sy = sample(v, src.height, dy) + src.y;
+                    if (sx < 0 || sx >= width || sy < 0 || sy >= height)
+                        continue;
+                    color = source.at(sx, sy);
+                } else
+                    memcpy(&color, &layer.solidColor, 4);
+                auto pixel = back.data() + (y * w + x) * 4;
+                u32 opacity = std::min<u32>(255, layer.alpha);
+                u32 alpha = (layer.blend == 0 || layer.blend == 1) ? opacity : opacity * color.a / 255;
+                u32 scale = layer.blend == 3 ? opacity : alpha;
+                auto channel = [&](u32 c, u32 old) {
+                    return (u8)std::min<u32>(255, (c * scale + old * (255 - alpha) + 127) / 255);
+                };
+                pixel[0] = channel(color.r, pixel[0]);
+                pixel[1] = channel(color.g, pixel[1]);
+                pixel[2] = channel(color.b, pixel[2]);
+            }
+        }
+    }
+    bool first, visible = false;
+    if (!state.hasContent) {
+        for (size_t i = 0; i < back.size(); i += 4) {
+            if (back[i] || back[i + 1] || back[i + 2]) {
+                visible = true;
+                break;
+            }
+        }
+    }
+    {
+        std::lock_guard guard(lock);
+        front.swap(back);
+        first = state.frames++ == 0;
+        if (visible)
+            state.hasContent = true;
+    }
+    if (first)
+        p.log("[显示] 已收到合成器提交的首帧。\n");
+    if (visible)
+        p.log("[显示] 已收到非黑画面。\n");
+    return true;
+}
+
+s64 Process::displayCall(Descriptor &d, u32 request, u64 address) {
+    using namespace panel;
+    auto &screen = *kernel->device;
+    if (d.file.path == "/dev/swiftmony/display") {
+        if (request == GetMode) {
+            put(address, &screen.mode, sizeof screen.mode);
+            std::lock_guard guard(screen.lock);
+            if (!screen.state.display)
+                log("[显示] 合成器已连接 720 × 1560 虚拟屏幕。\n");
+            screen.state.display = true;
+            return 0;
+        }
+        if (request == Present)
+            return screen.present(*this, get<Frame>(address)) ? 0 : -22;
+        if (request == SetPower) {
+            screen.power = get<u32>(address);
+            return 0;
+        }
+        return -25;
+    }
+    if (!d.bytes || !d.bytes->available || request < PutTag || request > RemoveTag)
+        return -25;
+    auto &tags = d.bytes->metadata;
+    auto data = get<Metadata>(address);
+    if (request == RemoveTag) {
+        tags.erase(data.key);
+        return 0;
+    }
+    if (request == PutTag) {
+        if (data.size > 65536 || (tags.size() >= 256 && !tags.contains(data.key)))
+            return -28;
+        File::Bytes value(data.size);
+        if (!transfer(data.address, value.data(), value.size(), false, Read))
+            return -14;
+        tags[data.key] = std::move(value);
+        return 0;
+    }
+    auto returnBytes = [&](const void *source, u32 length) {
+        if (data.address) {
+            if (data.size < length)
+                return -34;
+            put(data.address, source, length);
+        }
+        data.size = length;
+        put(address, &data, sizeof data);
+        return 0;
+    };
+    if (request == TagList) {
+        std::vector<u32> keys;
+        for (auto &[key, _] : tags)
+            keys.push_back(key);
+        return returnBytes(keys.data(), (u32)keys.size() * 4);
+    }
+    auto it = tags.find(data.key);
+    return it == tags.end() ? -61 : returnBytes(it->second.data(), (u32)it->second.size());
+}

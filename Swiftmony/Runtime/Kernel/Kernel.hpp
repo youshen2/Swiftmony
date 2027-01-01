@@ -1,0 +1,114 @@
+#pragma once
+#include "Memory.hpp"
+#include "NativeBlocks.hpp"
+#include "Processor.hpp"
+#include <chrono>
+#include <deque>
+#include <set>
+
+struct Process;
+struct SMDevice;
+struct InputStream;
+struct Graphics;
+struct Ethernet;
+struct Binder;
+struct Policy;
+struct CodeTrust;
+struct PermissionStore;
+struct FileNotifications;
+struct Action {
+    u64 handler, flags, restorer, mask;
+};
+struct ChildStatus {
+    int code, uid;
+};
+// The user-supplied part of an AArch64 siginfo_t, including sigval.
+struct SignalInfo {
+    int number, error, code, pad;
+    int sender, uid;
+    u64 value;
+};
+using SignalQueue = std::map<int, std::deque<SignalInfo>>;
+struct GuestTimer {
+    int clock = 1, signal = 14, thread = 0;
+    u64 value = 0, expiry = 0, interval = 0;
+    int overrun = 0;
+};
+struct Group {
+    int parent = 0, pgid = 1, sid = 1;
+    int exitSignal = 17;
+    std::map<int, ChildStatus> children;
+    std::shared_ptr<std::array<Action, 65>> actions = std::make_shared<std::array<Action, 65>>();
+    u64 pending = 0;
+    SignalQueue signals;
+    std::string name;
+    u64 token = 0;
+    int oomScore = 0;
+    int dumpable = 1;
+    u64 cpuTime = 0;
+    int nextTimer = 0;
+    std::map<int, GuestTimer> timers;
+    std::map<int, int> timerSignals;
+    std::shared_ptr<Graphics> graphics;
+};
+struct Futex {
+    const void *object = nullptr;
+    u64 address = 0;
+    auto operator<=>(const Futex &) const = default;
+};
+struct Lock {
+    int pid;
+    s64 start, end;
+    short type;
+};
+struct Kernel {
+    Kernel();
+    ~Kernel();
+    std::unique_ptr<PDEnt[]> decoded = std::make_unique<PDEnt[]>(PD_SIZE);
+    NativeBlocks nativeBlocks;
+    std::shared_ptr<Ethernet> ethernet;
+    // These belong to this guest's /data. The independent host archive key
+    // never enters the guest's address space.
+    std::unique_ptr<struct SystemData> data;
+    std::array<u8, 32> mainKey;
+    std::array<u8, 64> authKey;
+    std::map<int, std::unique_ptr<Process>> tasks;
+    // Normal waiters are ordered by futex and then by guest TID. Priority
+    // inheritance uses the owner chain and its own handoff rule.
+    std::set<std::pair<Futex, int>> futexWaiters;
+    std::array<std::shared_ptr<Binder>, 3> binders;
+    Binder &binder(int index);
+    std::map<std::string, std::vector<Lock>> locks;
+    std::map<u32, std::array<u32, 64>> permissions;
+    std::shared_ptr<PermissionStore> spm;
+    std::shared_ptr<Policy> policy;
+    std::shared_ptr<CodeTrust> codeTrust;
+    SMDevice *device = nullptr;
+    std::vector<std::weak_ptr<InputStream>> inputs;
+    std::vector<std::weak_ptr<FileNotifications>> watchers;
+    u32 renameCookie = 0;
+    void notify(const std::string &path, u32 mode, u32 event, u32 cookie = 0);
+    void deliverInput();
+    u64 transactions = 0;
+    std::set<std::string> packagesOpened;
+    u32 verifiedFiles = 0;
+    bool parameters = false;
+    bool streaming = false;
+    int nextId = 2;
+    unsigned nextNamespace = 2, nextMount = 1;
+    u64 instructions = 0, revision = 1;
+    std::array<u64, Processor::count> busyTime{};
+    size_t logged = 0;
+    u64 elapsed = 0, realtime = clock_gettime_nsec_np(CLOCK_REALTIME);
+    Machine *activeCPU = nullptr;
+    u64 runningTime() const { return elapsed + (activeCPU ? activeCPU->sliceNanoseconds() : 0); }
+    u64 now() const { return runningTime() + 1000000000ull; }
+    u64 clock(int id) const { return id == 0 || id == 5 ? realtime + runningTime() : now(); }
+    Process *find(int pid);
+    static constexpr u64 memoryKiB = 4ull << 20;
+    u64 freeKiB() const;
+    int signal(int pid, int sig, bool thread = false, const SignalInfo *info = nullptr);
+    int wake(Futex key, int max, u32 mask = ~0u);
+    void reap();
+    void run(std::unique_ptr<Process> root);
+};

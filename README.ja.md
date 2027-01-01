@@ -1,0 +1,33 @@
+<p align="center">
+  <img src="Swiftmony/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="96" alt="">
+</p>
+
+<h1 align="center">Swiftmony</h1>
+
+<p align="center">C++ 製の仮想カーネルとネイティブの SwiftUI で、iOS 上で HarmonyOS 7 を動かします。</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.zh.md">简体中文</a> · <strong>日本語</strong> · <a href="docs/building.md">ビルド手順</a>
+</p>
+
+Swiftmony は [Droidmony](https://github.com/NarYuki/Droidmony) を iOS に移植する実験的なプロジェクトです。マシン全体を仮想化せずに、HarmonyOS ファームウェア内の ARM64 プログラムを端末上で実行します。初期設定ガイドやシステム画面は HarmonyOS 自身が描画します。
+
+## 主な機能
+
+- **コンテナ管理**。ファームウェアをダウンロードするか、手元の ZIP ファイルを読み込めます。コンテナごとに `/data` を暗号化して保存し、鍵は iOS のキーチェーンで管理します。
+- **HarmonyOS の起動**。システムサービスの起動状況を確認できます。画面のタッチ操作に加え、戻る、ホーム、電源の各ボタンが使えます。
+- **グラフィックスと動画**。EGL と OpenGL ES を介して画面を描画し、VideoToolbox で H.264 と HEVC の動画をデコードします。利用可能な場合はハードウェアアクセラレーションを使います。
+- **仮想イーサネット**。ネットワークを有効にすると、仮想インターフェイス `eth0` 経由で DHCP、DNS、インターネットへの IPv4 通信を利用できます。
+- **システムツール**。ファームウェア付属のシェルやコマンドを実行し、SwiftUI の画面で起動状況の確認やログの共有ができます。
+
+## 仕組み
+
+[ARM64 ランタイム](Swiftmony/Runtime/Arm64) が読み取り専用のシステムイメージからユーザー空間のプログラムを読み込みます。命令はインタープリタで実行し、iOS が許可する環境では JIT コンパイルも使います。[仮想カーネル](Swiftmony/Runtime/Kernel) は Linux のシステムコール、プロセスとスレッドのスケジューリング、メモリ管理、Binder によるプロセス間通信を担います。
+
+[ゲスト側のドライバ](Drivers) が HarmonyOS と [iOS 側の画面・動画・入力処理](Swiftmony/Runtime/Devices) をつなぎます。SwiftUI は HarmonyOS が合成したフレームを表示し、タッチイベントをゲストに転送します。
+
+## 謝辞とライセンス
+
+Swiftmony は [Droidmony](https://github.com/NarYuki/Droidmony)、[arm64emu-user](https://github.com/sylirre/arm64emu-user)、[OpenHarmony](https://github.com/openharmony) を基に開発された独立プロジェクトです。ファームウェアは各自でご用意ください。
+
+Swiftmony のライセンスは [GNU AGPL v3.0](LICENSE) です。各コンポーネントの出典とライセンスは[サードパーティに関する表記](Swiftmony/Licenses/Projects.txt)をご覧ください。

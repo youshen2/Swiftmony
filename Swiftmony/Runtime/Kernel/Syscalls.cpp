@@ -1,0 +1,1294 @@
+// AArch64 Linux ABI numbers and layouts. No guest syscall or descriptor is forwarded to the host.
+#include "Process.hpp"
+#include "Binder.hpp"
+#include "../Devices/Input.hpp"
+#include "Policy.hpp"
+#include "../Network/Ethernet.hpp"
+#include <atomic>
+#include <ctime>
+#include <utility>
+#include <sys/stat.h>
+
+static timespec fileTime(Process &p) {
+    auto ns = p.kernel->clock(0);
+    return {(long)(ns / 1000000000), (long)(ns % 1000000000)};
+}
+
+std::shared_ptr<Storage> Process::contents(Descriptor &d) {
+    if (!d.bytes)
+        d.bytes = scratch->contents(d.file);
+    return d.bytes;
+}
+
+std::string Process::resolve(int base, u64 arg, bool follow, std::string *visible) {
+    auto path = stringAt(arg);
+    if (path.empty())
+        throw std::system_error(ENOENT, std::generic_category());
+    if (path.front() != '/') {
+        std::string prefix = directories->cwd;
+        if (base != -100) {
+            auto &d = *table->files.at(base);
+            prefix = d.directory.empty() ? d.file.path : d.directory;
+        }
+        path = (prefix == "/" ? "" : prefix) + "/" + path;
+    }
+    return translate(path, follow, visible);
+}
+
+File Process::openFile(const std::string &path, bool follow) {
+    auto text = [&](const std::string &s, u32 mode = S_IFREG | 0444) {
+        return File{path, mode, s.size(), [s] { return File::Bytes(s.begin(), s.end()); }};
+    };
+    if (path == "/sys/fs/selinux" || path.starts_with("/sys/fs/selinux/")) {
+        if (!kernel->policy)
+            kernel->policy = std::make_shared<Policy>(volume);
+        return kernel->policy->file(path);
+    }
+    if (path == "/proc" || path.starts_with("/proc/"))
+        return procFile(path, follow);
+    if (path.starts_with("/vendor/lib64/") &&
+        (path.ends_with("/libEGL_impl.so") || path.ends_with("/libGLESv1_impl.so") ||
+         path.ends_with("/libGLESv2_impl.so") || path.ends_with("/libGLESv3_impl.so")))
+        return boardFile(path);
+    if (path == "/vendor/lib64/libdisplay_composer_vdi_impl.z.so" ||
+        path == "/vendor/lib64/passthrough/indirect/libdisplay_buffer_vdi_impl.z.so" ||
+        path == "/vendor/lib64/passthrough/indirect/libOMX_Core.z.so" ||
+        path == "/vendor/lib64/passthrough/indirect/libboard_buffer_helpers.z.so" ||
+        path == "/vendor/lib64/passthrough/indirect/libhuks_ca_hdi.z.so" ||
+        path == "/vendor/lib64/libpin_auth_interface_service_3.0.z.so" ||
+        path == "/vendor/lib64/libuser_auth_interface_service_4.1.z.so" ||
+        (isUserAuth() &&
+         (path == "/system/lib64/ndk/libteec.so" || path == "/system/lib64/ndk/libuser_auth_tee.z.so")) ||
+        (scratch->systemBoot && (path == "/chip_prod/etc/init/hdf_devhost.cfg" ||
+                                 path == "/sys_prod/etc/window/resources/display_manager_config.xml")))
+        return boardFile(path);
+    if (path == "/vendor/etc/fstab.swiftmony")
+        return text("/dev/swiftmony/misc /misc none none nofail\n");
+    if (path == "/vendor/etc/init.swiftmony.cfg")
+        return text(
+            R"({"jobs":[{"name":"pre-init","cmds":["export PATH /bin:/usr/bin:/system/bin:/vendor/bin"]}]})");
+    if (auto it = scratch->nodes.find(path); it != scratch->nodes.end()) {
+        if (follow && S_ISLNK(it->second.mode))
+            return openFile(translate(path, true));
+        return it->second.file(path);
+    }
+    return volume.lookup(path, follow);
+}
+
+s64 Process::filesCall() {
+    auto x = cpu.x;
+    int fd = (int)x[0];
+    u64 nr = x[8];
+    auto handle = table->get(fd);
+    std::string visible;
+    auto open = [&](File f, int flags, std::shared_ptr<Storage> data = {}) {
+        auto d = std::make_shared<Descriptor>(std::move(f), flags, std::move(data));
+        if (S_ISDIR(d->file.mode))
+            d->directory = visible;
+        if (d->file.path.starts_with("/proc/") && d->file.path.ends_with("/ns/mnt")) {
+            auto id = std::stoi(d->file.path.substr(6));
+            if (auto it = kernel->tasks.find(id); it != kernel->tasks.end())
+                d->mountNamespace = it->second->mounts;
+        }
+        if (d->file.path == "/dev/binder")
+            d->binderIndex = 0;
+        if (d->file.path == "/dev/hwbinder")
+            d->binderIndex = 1;
+        if (d->file.path == "/dev/vndbinder")
+            d->binderIndex = 2;
+        if (d->file.path == "/dev/ashmem")
+            d->bytes = std::make_shared<Storage>(scratch->available);
+        if (d->file.path.starts_with("/dev/input/event")) {
+            d->input = std::make_shared<InputStream>();
+            d->input->keys = d->file.path.back() == '1';
+            kernel->inputs.push_back(d->input);
+        }
+        auto result = table->add(d, flags);
+        if (result >= 0 && d->file.path.ends_with(".hap") && group->name == "foundation" &&
+            S_ISREG(d->file.mode))
+            kernel->packagesOpened.insert(d->file.path);
+        if (result >= 0)
+            kernel->notify(d->file.path, d->file.mode, 0x20);
+        return result;
+    };
+    if (nr == 279) {
+        auto storage = std::make_shared<Storage>(scratch->available);
+        if (!(x[1] & 2))
+            storage->seals = 1;
+        return open({"memfd:" + stringAt(x[0]), S_IFREG | 0600, 0, {}}, 2 | ((x[1] & 1) ? 0x80000 : 0),
+                    std::move(storage));
+    }
+    if (nr == 47) { // fallocate, used by the app database and journal writers
+        if (!handle || !handle->writable())
+            return -9;
+        auto &file = *handle->bytes;
+        int mode = (int)x[1];
+        u64 start = x[2], length = x[3];
+        if ((s64)start < 0 || (s64)length <= 0)
+            return -22;
+        if (length > INT64_MAX - start)
+            return -27;
+        if (!file.verityDigest.empty() || (file.seals & 24))
+            return -1;
+        u64 end = start + length;
+        if (mode == 3 || mode == 17) // PUNCH_HOLE or ZERO_RANGE with KEEP_SIZE
+            end = std::min<u64>(end, file.length);
+        else if (mode != 0 && mode != 16)
+            return -95;
+        if (end > file.length) {
+            if (file.seals & 4)
+                return -1;
+            if (!file.resize(end))
+                return -28;
+        }
+        if (mode && start < end)
+            memset(file.bytes.data() + start, 0, end - start);
+        kernel->notify(handle->file.path, handle->file.mode, 2);
+        return 0;
+    }
+    if (nr == 46) {
+        if (!handle)
+            return -9;
+        if (!handle->writable())
+            return -22;
+        auto &storage = *handle->bytes;
+        if ((x[1] < storage.length && (storage.seals & 2)) || (x[1] > storage.length && (storage.seals & 4)))
+            return -1;
+        if (!storage.resize(x[1]))
+            return -28;
+        kernel->notify(handle->file.path, handle->file.mode, 2);
+        return 0;
+    }
+    if (nr == 33)
+        return createNode(resolve(fd, x[1]), (uint32_t)x[2]);
+    if (nr == 36) {
+        auto path = resolve((int)x[1], x[2]);
+        auto value = stringAt(x[0]);
+        if (value.empty())
+            return -2;
+        if (auto rc = createNode(path, S_IFLNK | 0777))
+            return rc;
+        scratch->nodes.at(path).data = std::make_shared<Storage>(File::Bytes(value.begin(), value.end()));
+        kernel->notify(path, S_IFLNK, 0x100);
+        return 0;
+    }
+    if (nr == 38 || nr == 276) {
+        auto from = resolve(fd, x[1]), to = resolve((int)x[2], x[3]);
+        auto rc = scratch->rename(from, to, nr == 276 ? (u32)x[4] : 0);
+        if (!rc && from != to) {
+            auto mode = scratch->nodes.at(to).mode;
+            kernel->notify(from, mode, 0x40, ++kernel->renameCookie);
+            kernel->notify(to, mode, 0x80, kernel->renameCookie);
+        }
+        return rc;
+    }
+    if (nr == 34 || nr == 35 || nr == 52 || nr == 53 || nr == 54 || nr == 55) {
+        bool byFd = nr == 52 || nr == 55;
+        if (byFd && !handle)
+            return -9;
+        auto path = byFd ? handle->file.path : resolve(fd, x[1]);
+        if (nr == 53 || (nr == 54 && !(x[4] & 0x100)))
+            path = openFile(path).path;
+        if (nr == 34) {
+            auto rc = createNode(path, S_IFDIR | (x[2] & 07777));
+            if (!rc)
+                kernel->notify(path, S_IFDIR, 0x100);
+            return rc;
+        }
+        auto it = scratch->nodes.find(path);
+        if (it == scratch->nodes.end())
+            return -2;
+        if (nr == 35) {
+            if (it->second.control)
+                return -1;
+            if (scratch->cgroups.contains(path))
+                if (auto rc = removeGroup(path))
+                    return rc;
+            if (Scratch::configGroup(Scratch::parent(path))) {
+                scratch->nodes.erase(path + "/appid");
+                scratch->nodes.erase(path + "/debug_type");
+            }
+            auto next = scratch->nodes.lower_bound(path + "/");
+            if (next != scratch->nodes.end() && next->first.starts_with(path + "/"))
+                return -39;
+            scratch->sockets.erase(path);
+            scratch->attributes.erase(path);
+            kernel->notify(path, it->second.mode, 0x200);
+            scratch->nodes.erase(it);
+        } else if (nr == 52 || nr == 53) {
+            it->second.mode = (it->second.mode & S_IFMT) | (x[byFd ? 1 : 2] & 07777);
+        } else {
+            int user = (int)x[byFd ? 1 : 2], group = (int)x[byFd ? 2 : 3];
+            if (user != -1)
+                it->second.uid = user;
+            if (group != -1)
+                it->second.gid = group;
+        }
+        if (nr != 35)
+            kernel->notify(path, it->second.mode, 4);
+        return 0;
+    }
+    if (nr == 24 || nr == 23 || nr == 25) {
+        if (!handle)
+            return -9;
+        if (nr == 23)
+            return table->add(handle);
+        if (nr == 24) {
+            if (x[1] >= DescriptorTable::limit || (int)x[1] == fd)
+                return -22;
+            table->close((int)x[1]);
+            return table->add(handle, (int)x[2], (int)x[1]);
+        }
+        switch (x[1]) {
+        case 0:
+        case 1030:
+            return table->add(handle, x[1] ? 0x80000 : 0, (int)x[2]);
+        case 1:
+            return table->closeOnExec.contains(fd);
+        case 2:
+            if (x[2] & 1)
+                table->closeOnExec.insert(fd);
+            else
+                table->closeOnExec.erase(fd);
+            return 0;
+        case 5:
+        case 6:
+        case 7:
+            return lockCall();
+        case 1033:
+        case 1034: {
+            if (!handle->file.path.starts_with("memfd:"))
+                return -22;
+            auto &storage = *handle->bytes;
+            if (x[1] == 1034)
+                return storage.seals;
+            if (storage.seals & 1)
+                return -1;
+            if (x[2] & ~31ull)
+                return -22;
+            if (x[2] & 8) {
+                std::set<AddressSpace *> spaces;
+                for (auto &[_, task] : kernel->tasks) {
+                    if (!spaces.insert(task->vm.get()).second)
+                        continue;
+                    for (auto &[addr, r] : task->vm->regions)
+                        if (r.shared && (r.protection & Write) && r.file == handle->bytes)
+                            return -16;
+                }
+            }
+            storage.seals |= (u32)x[2];
+            return 0;
+        }
+        case 3:
+            return handle->flags;
+        case 4:
+            handle->flags = (handle->flags & 3) | ((int)x[2] & ~3);
+            return 0;
+        default:
+            return -22;
+        }
+    }
+    if (nr == 17) {
+        auto &cwd = directories->cwd;
+        if (x[1] <= cwd.size())
+            return -34;
+        put(x[0], cwd.c_str(), cwd.size() + 1);
+        return cwd.size() + 1;
+    }
+    if (nr == 49 || nr == 50) {
+        if (nr == 50 && !handle)
+            return -9;
+        auto f = nr == 49 ? openFile(resolve(-100, x[0], true, &visible)) : handle->file;
+        if (!S_ISDIR(f.mode))
+            return -20;
+        directories->cwd = nr == 49 ? visible : handle->directory;
+        return 0;
+    }
+    if (nr == 56 || nr == 48 || nr == 439) {
+        auto path = resolve(fd, x[1], true, &visible);
+        if (nr == 56 && (x[2] & 64) && scratch->nodes.contains(Scratch::parent(path))) {
+            int rc = createNode(path, S_IFREG | (x[3] & 07777));
+            if (rc && (rc != -17 || (x[2] & 128)))
+                return rc;
+            if (!rc)
+                kernel->notify(path, S_IFREG, 0x100);
+        }
+        auto f = openFile(path);
+        // Search-only directories (notably appspawn's 0711 sandbox roots)
+        // permit known paths, but opening them for enumeration requires read.
+        bool readDir = nr == 56 ? !(x[2] & 0x200000) : (x[2] & 4);
+        if (S_ISDIR(f.mode) && readDir && !(capabilities[0] & 6)) {
+            if (auto it = scratch->nodes.find(f.path); it != scratch->nodes.end()) {
+                auto &entry = it->second;
+                bool inGroup = entry.gid == (u32)gid ||
+                               std::find(groups.begin(), groups.end(), (int)entry.gid) != groups.end();
+                u32 readBit = entry.uid == (u32)uid ? 0400 : inGroup ? 0040 : 0004;
+                if (!(entry.mode & readBit))
+                    return -13;
+            }
+        }
+        if (nr != 56)
+            return 0;
+        path = f.path;
+        if (path == "/dev/swiftmony/keys" && ((x[2] & 3) || !(isKeyStore() || isUserAuth())))
+            return -13;
+        if ((x[2] & 0x4000) && !S_ISDIR(f.mode))
+            return -20;
+        if (auto it = scratch->nodes.find(path); it != scratch->nodes.end() && it->second.control) {
+            if ((x[2] & 3) && !(f.mode & 0222))
+                return -13;
+            auto d = std::make_shared<Descriptor>(std::move(f), (int)x[2]);
+            d->control = true;
+            return table->add(d, (int)x[2]);
+        }
+        if (auto it = scratch->nodes.find(path); it != scratch->nodes.end() && it->second.data) {
+            auto b = it->second.data;
+            bool writable = (x[2] & 3) != 0;
+            if ((writable || (x[2] & 512)) && !b->verityDigest.empty())
+                return -1;
+            if (writable && path.starts_with("/sys/devices/virtual/") && path.ends_with("/uevent")) {
+                if (uid && uid != 1004)
+                    return -13;
+                return open(std::move(f), (int)x[2], b);
+            }
+            if (writable && !b->available)
+                return -30;
+            if (writable && (x[2] & 512))
+                b->resize(0);
+            return open(std::move(f), (int)x[2], b);
+        }
+        if ((x[2] & 3) && !S_ISCHR(f.mode) &&
+            !((f.path.starts_with("/proc/") || f.path.starts_with("/sys/fs/selinux/")) && (f.mode & 0222)))
+            return -30;
+        return open(std::move(f), (int)x[2]);
+    }
+    if (nr == 78) {
+        auto f = openFile(resolve(fd, x[1]), false);
+        if (!S_ISLNK(f.mode))
+            return -22;
+        auto b = f.read();
+        u64 n = std::min<u64>(b.size(), x[3]);
+        put(x[2], b.data(), n);
+        return n;
+    }
+    if (nr == 88) {
+        if (!x[1] && !handle)
+            return -9;
+        auto path = x[1] ? resolve(fd, x[1], !(x[3] & 0x100)) : handle->file.path;
+        auto it = scratch->nodes.find(path);
+        if (it == scratch->nodes.end())
+            return -2;
+        auto current = fileTime(*this);
+        auto times = x[2] ? get<std::array<timespec, 2>>(x[2]) : std::array{current, current};
+        auto &entry = it->second;
+        for (int i = 0; i < 2; ++i) {
+            if (times[i].tv_nsec == 0x3fffffff)
+                times[i] = current;
+            else if (times[i].tv_nsec == 0x3ffffffe)
+                times[i] = i ? entry.modified : entry.accessed;
+            else if ((u64)times[i].tv_nsec >= 1000000000)
+                return -22;
+        }
+        entry.accessed = times[0];
+        entry.modified = times[1];
+        entry.changed = current;
+        kernel->notify(path, entry.mode, 4);
+        return 0;
+    }
+    if (nr == 79 || nr == 80 || nr == 291) {
+        File f;
+        auto flags = x[nr == 291 ? 2 : 3];
+        if (nr != 80 && (!(flags & 0x1000) || get<char>(x[1])))
+            f = openFile(resolve(fd, x[1], !(flags & 0x100)), !(flags & 0x100));
+        else if (handle) {
+            auto &desc = *handle;
+            f = desc.file;
+            if (desc.bytes)
+                f.size = desc.bytes->length;
+        } else
+            return -9;
+        // AArch64 struct stat is 128 bytes.
+        u64 st[16] = {1,
+                      std::hash<std::string>{}(f.path),
+                      u64(f.mode) | (1ull << 32),
+                      0,
+                      0,
+                      0,
+                      f.size,
+                      4096,
+                      (f.size + 511) / 512};
+        if (auto it = scratch->nodes.find(f.path); it != scratch->nodes.end()) {
+            st[3] = it->second.uid | (u64(it->second.gid) << 32);
+            memcpy(st + 9, &it->second.accessed, 16);
+            memcpy(st + 11, &it->second.modified, 16);
+            memcpy(st + 13, &it->second.changed, 16);
+        }
+        if (f.path.starts_with("/dev/input/event"))
+            st[4] = (13 << 8) | (64 + f.path.back() - '0');
+        else if (S_ISCHR(f.mode)) {
+            // Linux misc devices must have a stable, non-zero st_rdev. OHOS libutils
+            // compares this value before accepting a transferred ashmem descriptor.
+            static const std::map<std::string, int> misc = {{"/dev/ashmem", 58},
+                                                            {"/dev/binder", 59},
+                                                            {"/dev/hwbinder", 60},
+                                                            {"/dev/vndbinder", 61},
+                                                            {"/dev/access_token_id", 62},
+                                                            {"/dev/swiftmony/gpu", 63},
+                                                            {"/dev/swiftmony/display", 64},
+                                                            {"/dev/swiftmony/keys", 65},
+                                                            {"/dev/swiftmony/video", 66}};
+            auto entry = misc.find(f.path);
+            if (entry != misc.end())
+                st[4] = (10 << 8) | entry->second;
+        }
+        if (nr == 291) {
+            // struct statx, STATX_BASIC_STATS. The guest volume uses small device IDs.
+            u64 info[32] = {0x7ff | (st[7] << 32),
+                            0,
+                            1 | (st[3] << 32),
+                            (st[3] >> 32) | (u64(f.mode) << 32),
+                            st[1],
+                            st[6],
+                            st[8],
+                            0,
+                            st[9],
+                            st[10],
+                            0,
+                            0,
+                            st[13],
+                            st[14],
+                            st[11],
+                            st[12],
+                            (st[4] >> 8) | ((st[4] & 255) << 32),
+                            st[0] << 32};
+            if (S_ISREG(f.mode) && f.path.starts_with("/data/app/")) {
+                info[7] |= 0x100000; // STATX_ATTR_VERITY is supported on the virtual application volume.
+                auto node = scratch->nodes.find(f.path);
+                auto bytes = (flags & 0x1000) && handle && !get<char>(x[1]) ? handle->bytes
+                             : node != scratch->nodes.end()                 ? node->second.data
+                                                                            : nullptr;
+                if (bytes && !bytes->verityDigest.empty())
+                    info[1] |= 0x100000;
+            }
+            put(x[4], info, sizeof info);
+        } else
+            put(nr == 79 ? x[2] : x[1], st, sizeof st);
+        return 0;
+    }
+    if (nr == 57) {
+        if (handle && handle.use_count() == 2)
+            kernel->notify(handle->file.path, handle->file.mode, (handle->flags & 3) ? 8 : 16);
+        if (handle && kernel->locks.contains(handle->file.path)) {
+            auto &locks = kernel->locks.at(handle->file.path);
+            std::erase_if(locks, [&](auto &l) { return l.pid == pid; });
+        }
+        return table->close(fd);
+    }
+    if (!handle)
+        return -9;
+    auto &d = *handle;
+    if (d.observedPid)
+        return nr == 29 ? -25 : -22;
+    if (d.notifications && (nr == 29 || nr == 63))
+        return notificationCall();
+    if (d.input && (nr == 63 || (nr == 29 && ((x[1] >> 8) & 255) == 'E')))
+        return inputCall(d);
+    if (nr == 29) {
+        // FS_IOC_FSGETXATTR / FS_IOC_FSSETXATTR. The storage daemon tags
+        // a data directory and its future children with a project number.
+        if ((u32)x[1] == 0x801c581f || (u32)x[1] == 0x401c5820) {
+            struct Project {
+                u32 flags, extent, extents, id, cowExtent, pad[2];
+            };
+            auto it = scratch->nodes.find(d.file.path);
+            if (it == scratch->nodes.end())
+                return -95;
+            auto &node = it->second;
+            if ((u32)x[1] == 0x801c581f) {
+                Project info{node.inheritProject ? 0x200u : 0, 0, 0, node.project, 0, {}};
+                put(x[2], &info, sizeof info);
+            } else {
+                if (uid != node.uid && !(capabilities[0] & (1u << 3)) && label != "u:r:storage_daemon:s0")
+                    return -1;
+                auto info = get<Project>(x[2]);
+                if (info.flags & ~0x200u)
+                    return -95;
+                node.project = info.id;
+                node.inheritProject = (info.flags & 0x200) && S_ISDIR(node.mode);
+            }
+            return 0;
+        }
+        if (((x[1] >> 8) & 255) == 'f' && S_ISREG(d.file.mode))
+            return verityCall(d, (u32)x[1], x[2]);
+        if (d.file.path == "/dev/swiftmony/keys") {
+            if (x[1] == 0x5350 && isKeyStore())
+                put(x[2], kernel->mainKey.data(), kernel->mainKey.size());
+            else if (x[1] == 0x5351 && (isKeyStore() || isUserAuth()))
+                put(x[2], kernel->authKey.data(), kernel->authKey.size());
+            else
+                return -13;
+            return 0;
+        }
+        // musl implements if_nametoindex using a local datagram socket.
+        if (d.socket && (d.socket->internet || (!network && kernel->ethernet && (x[1] & 0xff00) == 0x8900)))
+            return InternetSocket::control(*this, *d.socket);
+        if (d.file.path == "/dev/swiftmony/gpu")
+            return graphicsCall((u32)x[1], x[2]);
+        if (d.file.path == "/dev/swiftmony/video")
+            return videoCall(d, (u32)x[1], x[2]);
+        if (d.file.path == "/dev/swiftmony/display" || (x[1] >= 0x5310 && x[1] <= 0x5313))
+            return displayCall(d, (u32)x[1], x[2]);
+        if (d.binderIndex >= 0)
+            return kernel->binder(d.binderIndex).ioctl(*this, (u32)x[1], x[2], d.flags & 0x800);
+        if (d.file.path == "/dev/access_token_id")
+            return tokenCall((u32)x[1], x[2]);
+        if (d.file.path == "/dev/ashmem" && ((x[1] >> 8) & 255) == 0x77) {
+            auto &s = *d.bytes;
+            switch (x[1] & 255) {
+            case 1:
+                s.name = stringAt(x[2]).substr(0, 255);
+                return 0;
+            case 2:
+                put(x[2], s.name.c_str(), s.name.size() + 1);
+                return 0;
+            case 3:
+                return s.resize(x[2]) ? 0 : -12;
+            case 4:
+                return s.length;
+            case 5:
+                if ((x[2] & s.access) != x[2])
+                    return -22;
+                s.access = (u32)x[2];
+                return 0;
+            case 6:
+                return s.access;
+            case 7:
+            case 8:
+                return 0;
+            case 9:
+                return 1;
+            }
+        }
+        if (x[1] == 0x5421) {
+            d.flags = (d.flags & ~0x800) | (get<int>(x[2]) ? 0x800 : 0);
+            return 0;
+        }
+        return -25;
+    }
+    if (d.socket && (nr >= 63 && nr <= 66))
+        return socketCall();
+    if (d.events && (nr == 63 || nr == 64))
+        return eventCall();
+    if (nr == 64 || nr == 66 || nr == 68) {
+        auto *desc = handle.get();
+        auto write = [&](u64 address, u64 length) -> s64 {
+            // The firmware loader supplies the complete compiled policy in one write.
+            bool policyLoad = d.file.path == "/sys/fs/selinux/load";
+            auto n = std::min<u64>(length, policyLoad ? 16 << 20 : 262144);
+            std::string s(n, '\0');
+            if (!transfer(address, s.data(), n, false, Read))
+                return -14;
+            if (d.control)
+                return (d.flags & 3) ? writeControl(d.file.path, std::move(s)) : -9;
+            if (policyLoad) {
+                if (pid != 1 || uid)
+                    return -13;
+                auto expected = volume.lookup("/vendor/etc/selinux/prebuild_sepolicy/policy.31").read();
+                if (expected.size() != n || memcmp(s.data(), expected.data(), n))
+                    return -22;
+                // Access-vector rules were resolved from this image's CIL at mount time.
+                auto &page = kernel->policy->status->bytes;
+                u32 version;
+                memcpy(&version, page.data() + 12, 4);
+                ++version;
+                memcpy(page.data() + 12, &version, 4);
+                return n;
+            }
+            if (d.file.path.starts_with("/sys/fs/selinux/") && kernel->policy)
+                return kernel->policy->request(d, s);
+            if (d.file.path.starts_with("/sys/devices/virtual/") && d.file.path.ends_with("/uevent")) {
+                if (!(d.flags & 3))
+                    return -9;
+                if (auto end = s.find_first_of("\n\0", 0, 2); end != s.npos)
+                    s.resize(end);
+                if (s != "add" && s != "change" && s != "remove")
+                    return -22;
+                scratch->emitUevent(d.file.path, s);
+                return n;
+            }
+            if (d.file.path.starts_with("/proc/"))
+                return writeProc(d.file.path, s);
+            if (d.writable()) {
+                auto &b = *d.bytes;
+                u64 offset = nr == 68 ? x[3] : (d.flags & 1024) ? b.length : d.offset;
+                if ((b.seals & 24) || ((b.seals & 4) && offset + n > b.length))
+                    return -1;
+                if (offset > UINT64_MAX - n || (offset + n > b.length && !b.resize(offset + n)))
+                    return -28;
+                if (n)
+                    memcpy(b.bytes.data() + offset, s.data(), n);
+                if (n)
+                    kernel->notify(d.file.path, d.file.mode, 2);
+                if (auto it = scratch->nodes.find(d.file.path); it != scratch->nodes.end())
+                    it->second.modified = it->second.changed = fileTime(*this);
+                if (nr != 68)
+                    d.offset = offset + n;
+            } else if (desc->file.path == "/dev/console" || desc->file.path == "/dev/kmsg" ||
+                       desc->file.path == "/dev/tty") {
+                if (desc->file.path == "/dev/kmsg" && !s.ends_with("\n"))
+                    s += '\n';
+                log(s);
+            } else if (desc->file.path != "/dev/null")
+                return -9;
+            return n;
+        };
+        if (nr != 66)
+            return write(x[1], x[2]);
+        if (x[2] > 1024)
+            return -22;
+        s64 total = 0;
+        for (u64 i = 0; i < x[2]; i++) {
+            auto ptr = x[1] + i * 16;
+            s64 n = write(get<u64>(ptr), get<u64>(ptr + 8));
+            if (n < 0)
+                return n;
+            total += n;
+        }
+        return total;
+    }
+    if (nr == 62) {
+        s64 pos = (x[2] == 2 ? (d.bytes ? d.bytes->length : d.file.size) : x[2] == 1 ? d.offset : 0) + x[1];
+        if (pos < 0 || x[2] > 2)
+            return -22;
+        d.offset = pos;
+        return pos;
+    }
+    if (nr == 61) {
+        std::vector<File> entries;
+        if (d.file.path.starts_with("/sys/fs/selinux") && kernel->policy)
+            entries = kernel->policy->list(d.file.path);
+        else if (d.file.path == "/proc" || d.file.path.starts_with("/proc/"))
+            entries = listProc(d.file.path);
+        else if (!scratch->nodes.contains(d.file.path)) {
+            // init imports the virtual board configuration instead of the physical SoC boot jobs.
+            if (scratch->systemBoot && d.file.path == "/chip_prod/etc/init") {
+                // The virtual board has HDF hosts, but no Kirin camera or flash controller.
+                entries.push_back(openFile("/chip_prod/etc/init/hdf_devhost.cfg"));
+            } else if (!scratch->systemBoot || d.file.path != "/vendor/etc/init")
+                entries = volume.list(d.file.path);
+        }
+        if (d.file.path == "/" || scratch->nodes.contains(d.file.path)) {
+            for (const auto &[path, node] : scratch->nodes)
+                if (Scratch::parent(path) == d.file.path)
+                    entries.push_back(node.file(path));
+        }
+        u64 used = 0;
+        while (d.offset < entries.size()) {
+            auto &item = entries[d.offset];
+            auto name = item.path.substr(item.path.find_last_of('/') + 1);
+            u16 len = (u16)((19 + name.size() + 1 + 7) & ~7);
+            if (used + len > x[2])
+                break;
+            u64 next = d.offset + 1, ino = std::hash<std::string>{}(item.path), p = x[1] + used;
+            u8 type = item.mode >> 12;
+            put(p, &ino, 8);
+            put(p + 8, &next, 8);
+            put(p + 16, &len, 2);
+            put(p + 18, &type, 1);
+            put(p + 19, name.c_str(), name.size() + 1);
+            d.offset++;
+            used += len;
+        }
+        return used;
+    }
+    if (nr == 63 || nr == 67 || nr == 65) {
+        if (S_ISDIR(d.file.mode))
+            return -21;
+        auto read = [&](u64 dest, u64 count, u64 offset) -> u64 {
+            if (d.control && !offset) {
+                auto data = readControl(d.file.path);
+                d.bytes = std::make_shared<Storage>(File::Bytes(data.begin(), data.end()));
+            }
+            if (S_ISCHR(d.file.mode) && d.file.path != "/dev/zero" && d.file.path != "/dev/random" &&
+                d.file.path != "/dev/urandom")
+                return 0;
+            if (S_ISCHR(d.file.mode)) {
+                File::Bytes b(std::min<u64>(count, 65536));
+                if (d.file.path != "/dev/zero")
+                    arc4random_buf(b.data(), b.size());
+                put(dest, b.data(), b.size());
+                return b.size();
+            }
+            const auto &b = *contents(d);
+            if (offset >= b.length)
+                return 0;
+            u64 n = std::min<u64>(count, b.length - offset);
+            put(dest, b.bytes.data() + offset, n);
+            if (n)
+                kernel->notify(d.file.path, d.file.mode, 1);
+            return n;
+        };
+        if (nr == 67)
+            return read(x[1], x[2], x[3]);
+        if (nr == 63) {
+            u64 n = read(x[1], x[2], d.offset);
+            d.offset += n;
+            return n;
+        }
+        if (x[2] > 1024)
+            return -22;
+        u64 total = 0;
+        for (u64 i = 0; i < x[2]; i++) {
+            u64 p = x[1] + i * 16;
+            u64 n = read(get<u64>(p), get<u64>(p + 8), d.offset);
+            total += n;
+            d.offset += n;
+        }
+        return total;
+    }
+    return -38;
+}
+
+s64 Process::syscall() {
+    auto x = cpu.x;
+    switch (x[8]) {
+    case 5:
+    case 6:
+    case 7:
+    case 8:
+    case 9:
+    case 10:
+    case 11:
+    case 12:
+    case 13:
+    case 14:
+    case 15:
+    case 16:
+        return xattrCall();
+    case 81:
+        return 0;
+    case 26:
+    case 27:
+    case 28:
+        return notificationCall();
+    case 71:
+    case 285:
+        return copyFile();
+    case 39:
+    case 40:
+    case 41:
+    case 51:
+    case 97:
+    case 268:
+        return mountCall();
+    case 32: {
+        auto file = table->get((int)x[0]);
+        if (!file)
+            return -9;
+        int type = (int)x[1] & ~4;
+        if (type != 1 && type != 2 && type != 8)
+            return -22;
+        if (type != 8) {
+            std::set<DescriptorTable *> seen;
+            for (auto &[_, t] : kernel->tasks) {
+                if (!seen.insert(t->table.get()).second)
+                    continue;
+                for (auto &[fd, other] : t->table->files)
+                    if (other != file && other->flockType && (type == 2 || other->flockType == 2) &&
+                        other->file.path == file->file.path)
+                        return (x[1] & 4) ? -11 : suspend(Wait::IO);
+            }
+        }
+        file->flockType = type == 8 ? 0 : type;
+        ++kernel->revision;
+        return 0;
+    }
+    case 82:
+    case 83:
+        return table->get((int)x[0]) ? 0 : -9;
+    case 33:
+    case 34:
+    case 35:
+    case 36:
+    case 38:
+    case 276:
+    case 46:
+    case 47:
+    case 52:
+    case 53:
+    case 54:
+    case 55:
+    case 279:
+    case 17:
+    case 23:
+    case 24:
+    case 25:
+    case 29:
+    case 48:
+    case 439:
+    case 49:
+    case 50:
+    case 56:
+    case 57:
+    case 61:
+    case 62:
+    case 63:
+    case 64:
+    case 65:
+    case 66:
+    case 67:
+    case 68:
+    case 78:
+    case 79:
+    case 80:
+    case 88:
+    case 291:
+        return filesCall();
+    case 214:
+    case 215:
+    case 216:
+    case 222:
+    case 226:
+    case 227:
+    case 233:
+        return memoryCall();
+    case 93:
+    case 94:
+        terminate(((int)x[0] & 255) << 8, x[8] == 94);
+        return 0;
+    case 96:
+        clearTid = x[0];
+        return tid;
+    case 98:
+        return futexCall();
+    case 102:
+    case 103:
+    case 107:
+    case 108:
+    case 109:
+    case 110:
+    case 111:
+        return timerCall();
+    case 101:
+    case 112:
+    case 113:
+    case 114:
+    case 115:
+    case 169:
+    case 170:
+        return timeCall();
+    case 122:
+    case 123: {
+        auto it = kernel->tasks.find(x[0] ? (int)x[0] : tid);
+        if (it == kernel->tasks.end() || it->second->exited)
+            return -3;
+        auto t = it->second.get();
+        if (x[8] == 122) {
+            if (uid != t->uid && uid && !(capabilities[0] & (1u << 23)))
+                return -1;
+            u64 allowed = 0;
+            if (!transfer(x[2], &allowed, std::min<u64>(x[1], 8), false, Read))
+                return -14;
+            allowed &= Processor::online;
+            if (!allowed)
+                return -22;
+            t->affinity = allowed;
+            return 0;
+        }
+        if (x[1] < 8 || (x[1] & 7))
+            return -22;
+        put(x[2], &t->affinity, 8);
+        return 8;
+    }
+    case 119:
+    case 120:
+        return 0;
+    case 121: {
+        int prio = 0;
+        put(x[1], &prio, 4);
+        return 0;
+    }
+    case 124:
+        yielded = true;
+        return 0;
+    case 125:
+    case 126:
+        if (x[0] > 6 || x[0] == 4)
+            return -22;
+        if (x[0] != 1 && x[0] != 2)
+            return 0;
+        return x[8] == 125 ? 99 : 1;
+    case 168: {
+        u32 core = processor(), node = 0;
+        if (x[0])
+            put(x[0], &core, 4);
+        if (x[1])
+            put(x[1], &node, 4);
+        return 0;
+    }
+    case 179: {
+        u64 info[14] = {now() / 1000000000ull};
+        info[4] = Kernel::memoryKiB;
+        info[5] = kernel->freeKiB();
+        info[6] = ((512ull << 20) - *scratch->available) / 1024;
+        info[10] = kernel->tasks.size();
+        info[13] = 1024;
+        put(x[0], info, sizeof info);
+        return 0;
+    }
+    case 154: {
+        auto t = x[0] ? kernel->find((int)x[0]) : this;
+        if (!t)
+            return -3;
+        t->group->pgid = x[1] ? (int)x[1] : t->pid;
+        return 0;
+    }
+    case 155:
+    case 156: {
+        auto t = x[0] ? kernel->find((int)x[0]) : this;
+        if (!t)
+            return -3;
+        return x[8] == 155 ? t->group->pgid : t->group->sid;
+    }
+    case 157:
+        group->sid = group->pgid = pid;
+        return pid;
+    case 172:
+        return pid;
+    case 173:
+        return group->parent;
+    case 174:
+    case 175:
+        return uid;
+    case 176:
+    case 177:
+        return gid;
+    case 178:
+        return tid;
+    case 434:
+        if ((int)x[0] <= 0 || (x[1] & ~0x800ull))
+            return -22;
+        if (!kernel->find((int)x[0]) && !group->children.contains((int)x[0]))
+            return -3;
+        return openPidFD((int)x[0], (int)x[1]);
+    case 220:
+    case 435:
+        return cloneTask();
+    case 221:
+    case 260:
+    case 95:
+        return processCall();
+    case 129:
+    case 130:
+    case 131:
+    case 132:
+    case 133:
+    case 134:
+    case 135:
+    case 136:
+    case 137:
+    case 138:
+    case 240:
+    case 424:
+        return signalCall();
+    case 140:
+    case 141: {
+        auto t = x[1] == 0                           ? this
+                 : kernel->tasks.contains((int)x[1]) ? kernel->tasks.at((int)x[1]).get()
+                                                     : nullptr;
+        if (!t)
+            return -3;
+        if (x[8] == 141)
+            return 20 - t->nice;
+        t->nice = std::clamp((int)x[2], -20, 19);
+        return 0;
+    }
+    case 142:
+        throw std::runtime_error("鸿蒙请求重启，当前进程已停止。");
+    case 90:
+    case 91:
+    case 143:
+    case 144:
+    case 145:
+    case 146:
+    case 147:
+    case 148:
+    case 149:
+    case 150:
+    case 151:
+    case 152:
+    case 158:
+    case 159:
+    case 167:
+        return identityCall();
+    case 283: {
+        // Guest threads switch on the same host thread. All other execution
+        // slices already end before this syscall and resume after the fence.
+        constexpr int global = 1, expedited = 8, registerPrivate = 16;
+        if (x[1])
+            return -22;
+        switch (x[0]) {
+        case 0:
+            return global | expedited | registerPrivate;
+        case registerPrivate:
+            vm->privateBarrier = true;
+            return 0;
+        case expedited:
+            if (!vm->privateBarrier)
+                return -1;
+            [[fallthrough]];
+        case global:
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            return 0;
+        default:
+            return -22;
+        }
+    }
+    case 198:
+    case 199:
+    case 200:
+    case 201:
+    case 202:
+    case 203:
+    case 204:
+    case 205:
+    case 206:
+    case 207:
+    case 208:
+    case 209:
+    case 210:
+    case 211:
+    case 212:
+    case 242:
+    case 243:
+    case 269:
+    case 59:
+        return socketCall();
+    case 19:
+    case 20:
+    case 21:
+    case 22:
+    case 72:
+    case 73:
+    case 74:
+    case 85:
+    case 86:
+    case 87:
+    case 441:
+        return eventCall();
+    case 165:
+        return -22;
+    case 166:
+        return std::exchange(mask, (u32)x[0] & 0777);
+    case 43:
+    case 44: {
+        auto descriptor = table->get((int)x[0]);
+        if (x[8] == 44 && !descriptor)
+            return -9;
+        auto f = x[8] == 44 ? descriptor->file : openFile(resolve(-100, x[0], true));
+        u64 magic = f.path.starts_with("/sys/fs/selinux") ? 0xf97cff8c
+                    : f.path.starts_with("/proc")         ? 0x9fa0
+                    : f.path.starts_with("/sys")          ? 0x62656572
+                    : scratch->nodes.contains(f.path)     ? 0x01021994
+                                                          : 0xe0f5e1e2;
+        u64 statfs[15] = {magic, 4096};
+        statfs[8] = 255;
+        statfs[9] = 4096;
+        statfs[2] = 1048576;
+        bool data = f.path == "/data" || f.path.starts_with("/data/") || f.path.starts_with("/storage/");
+        statfs[3] = statfs[4] = *(data ? scratch->dataFree : scratch->available) / pageSize;
+        statfs[5] = 65536;
+        statfs[6] = 65536 - scratch->nodes.size();
+        statfs[10] = magic == 0xe0f5e1e2 ? 1 : 0;
+        put(x[1], statfs, sizeof statfs);
+        return 0;
+    }
+    case 99:
+        if (x[1] != 24)
+            return -22;
+        robustList = x[0];
+        return 0;
+    case 100: {
+        auto it = kernel->tasks.find(x[0] ? (int)x[0] : tid);
+        if (it == kernel->tasks.end())
+            return -3;
+        auto &target = *it->second;
+        if (uid && target.pid != pid && (uid != target.uid || !target.group->dumpable))
+            return -1;
+        u64 size = 24;
+        put(x[2], &size, 8);
+        put(x[1], &target.robustList, 8);
+        return 0;
+    }
+    case 277:
+        return configureFilter(x[0], x[1], x[2]);
+    case 160: {
+        char u[6][65] = {"Linux", "swiftmony", "5.10.0", "Swiftmony", "aarch64", ""};
+        put(x[0], u, sizeof u);
+        return 0;
+    }
+    case 163:
+    case 261: {
+        if (auto ptr = x[8] == 163 ? x[1] : x[3]) {
+            u64 limits[2] = {~0ull, ~0ull};
+            auto resource = x[8] == 163 ? x[0] : x[1];
+            if (resource == 3)
+                limits[0] = 8 << 20;
+            if (resource == 7)
+                limits[0] = limits[1] = DescriptorTable::limit;
+            put(ptr, limits, sizeof limits);
+        }
+        return 0;
+    }
+    case 278: {
+        File::Bytes b(std::min<u64>(x[1], 1 << 20));
+        arc4random_buf(b.data(), b.size());
+        put(x[0], b.data(), b.size());
+        return b.size();
+    }
+    default:
+        if (unhandled.size() < 64 && unhandled.insert(x[8]).second)
+            log("[未实现的系统调用 " + std::to_string(x[8]) + "]\n");
+        return -38;
+    }
+}
+
+s64 Process::processCall() {
+    auto x = cpu.x;
+    if (x[8] == 260 || x[8] == 95) {
+        bool byId = x[8] == 95;
+        int wanted = byId ? (x[0] == 1 ? (int)x[1] : -1) : (int)x[0];
+        int options = (int)x[byId ? 3 : 2];
+        bool nonblocking = false;
+        if (byId && x[0] == 3) {
+            auto d = table->get((int)x[1]);
+            if (!d || !d->observedPid)
+                return -9;
+            wanted = d->observedPid;
+            nonblocking = d->flags & 0x800;
+        }
+        auto &children = group->children;
+        auto it = wanted > 0 ? children.find(wanted) : children.begin();
+        if (it == children.end()) {
+            for (auto &[_, task] : kernel->tasks) {
+                if (task->group->parent == pid && (wanted <= 0 || wanted == task->pid)) {
+                    if (nonblocking && !(options & 1))
+                        return -11;
+                    if (!(options & 1))
+                        return suspend(Wait::Child);
+                    if (byId && x[2]) {
+                        int info[32]{};
+                        put(x[2], info, sizeof info);
+                    }
+                    return 0;
+                }
+            }
+            return -10;
+        }
+        int id = it->first, status = it->second.code;
+        if (byId && x[2]) {
+            int info[32] = {17,
+                            0,
+                            status & 127 ? 2 : 1,
+                            0,
+                            id,
+                            it->second.uid,
+                            status & 127 ? status & 127 : status >> 8};
+            put(x[2], info, sizeof info);
+        } else if (!byId && x[1])
+            put(x[1], &status, 4);
+        if (!(options & 0x01000000))
+            children.erase(it);
+        return byId ? 0 : id;
+    }
+    auto path = resolve(-100, x[0]);
+    auto file = openFile(path);
+    std::vector<std::string> args;
+    for (u64 a = x[1]; a; a += 8) {
+        auto ptr = get<u64>(a);
+        if (!ptr)
+            break;
+        if (args.size() >= 256)
+            return -7;
+        args.push_back(stringAt(ptr));
+    }
+    if (args.empty())
+        args.push_back(path);
+    // Resolve #! inside the guest mount namespace before committing execve.
+    // Keep the bytes pinned for loadELF and preserve the original script path.
+    std::shared_ptr<Storage> image;
+    for (int depth = 0;; ++depth) {
+        if (!S_ISREG(file.mode) || !(file.mode & 0111))
+            return -13;
+        image = scratch->contents(file);
+        std::string_view header((const char *)image->bytes.data(), std::min<size_t>(image->length, 256));
+        if (header.starts_with("\177ELF"))
+            break;
+        if (!header.starts_with("#!"))
+            return -8;
+        if (depth == 5)
+            return -40;
+        auto line = header.substr(2);
+        auto end = line.find_first_of("\n\0", 0, 2);
+        if (end == line.npos && image->length >= 256)
+            return -8;
+        line = line.substr(0, end);
+        auto begin = line.find_first_not_of(" \t");
+        if (begin == line.npos)
+            return -8;
+        line = line.substr(begin, line.find_last_not_of(" \t") - begin + 1);
+        auto separator = line.find_first_of(" \t");
+        std::string interpreter(line.substr(0, separator));
+        args[0] = path;
+        if (separator != line.npos)
+            args.insert(args.begin(), std::string(line.substr(line.find_first_not_of(" \t", separator))));
+        args.insert(args.begin(), interpreter);
+        if (interpreter.front() != '/')
+            interpreter = directories->cwd + "/" + interpreter;
+        path = translate(interpreter, true);
+        file = openFile(path);
+    }
+    std::vector<std::string> env;
+    for (u64 a = x[2]; a; a += 8) {
+        auto ptr = get<u64>(a);
+        if (!ptr)
+            break;
+        if (env.size() >= 4096)
+            return -7;
+        env.push_back(stringAt(ptr));
+    }
+    if (auto parent = kernel->find(group->parent); parent && parent->vforkChild == pid)
+        parent->vforkChild = 0;
+    for (auto &[id, task] : kernel->tasks)
+        if (id != tid && task->pid == pid)
+            task->terminate(0, false);
+    releaseMutexes();
+    auto count = cpu.icount;
+    vm = std::make_shared<AddressSpace>();
+    table = std::make_shared<DescriptorTable>(*table);
+    for (int n : table->closeOnExec)
+        table->files.erase(n);
+    table->closeOnExec.clear();
+    group->actions = std::make_shared<std::array<Action, 65>>(*group->actions);
+    std::erase_if(group->timers, [](auto &item) { return item.first >= 0; });
+    group->timerSignals.clear();
+    for (auto &action : *group->actions)
+        if (action.handler != 1)
+            action = {};
+    clearTid = 0;
+    signalStack = {};
+    graphicsContext = 0;
+    group->graphics.reset();
+    if (!execLabel.empty())
+        label = std::exchange(execLabel, {});
+    socketLabel.clear();
+    fileLabel.clear();
+    interrupted.reset();
+    cpu = {};
+    cpu.m = this;
+    cpu.icount = count;
+    cpu.cntfrq = 1000000000;
+    sysreg_init(&cpu);
+    startImage(path, args, env, false);
+    return 0;
+}

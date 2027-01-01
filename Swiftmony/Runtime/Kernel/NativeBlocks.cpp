@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+// Swiftmony ARM64 block cache. The memory helpers are adapted from
+// arm64emu-user src/jit/jit.c, Copyright 2026 Sylirre.
+#include "NativeBlocks.hpp"
+#if defined(__aarch64__) && !__has_feature(ptrauth_calls)
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#include <sys/mman.h>
+extern "C" {
+#include "../Arm64/ir.h"
+}
+
+namespace {
+u32 jit_exec1(CPU *c, u64 pc, u32 insn) {
+    c->cur_insn_pc = pc;
+    c->pc = pc + 4;
+    exec_a64(c, insn);
+    ++c->icount;
+    if (c->fpcr)
+        fpcr_host_sync(c->fpcr);
+    return c->m->exception || c->pc != pc + 4 || c->fpcr || c->stop || c->halted;
+}
+
+/* ---- memory slow paths (see jit_priv.h MDESC_*) ---- */
+
+u32 jit_ld(CPU *c, u64 va, u64 pc, u32 desc) {
+    c->cur_insn_pc = pc;
+    unsigned rt = MDESC_RT(desc), sz = 1u << MDESC_SZLOG(desc);
+    u64 v;
+    if (!mem_read(c, va, sz, &v)) {
+        c->icount++;
+        return 1;
+    }
+    if (MDESC_SIGN(desc)) {
+        unsigned b = sz * 8;
+        v = (u64)((s64)(v << (64 - b)) >> (64 - b));
+    }
+    if (!MDESC_IS64(desc))
+        v = (u32)v;
+    if (MDESC_TMP(desc))
+        c->m->native->tmp_spill[rt & 3] = v; /* IR temp home */
+    else if (rt != 31)
+        c->x[rt] = v;
+    return 0;
+}
+
+u32 jit_st(CPU *c, u64 va, u64 val, u64 pc, u32 desc) {
+    c->cur_insn_pc = pc;
+    if (!mem_write(c, va, 1u << MDESC_SZLOG(desc), val)) {
+        c->icount++;
+        return 1;
+    }
+    return 0;
+}
+
+u32 jit_ldv(CPU *c, u64 va, u64 pc, u32 desc) {
+    c->cur_insn_pc = pc;
+    unsigned rt = MDESC_RT(desc), bytes = 1u << MDESC_VSZL(desc);
+    if (bytes == 16) {
+        V128 v;
+        if (!mem_read128(c, va, &v)) {
+            c->icount++;
+            return 1;
+        }
+        c->v[rt] = v;
+    } else {
+        u64 t;
+        if (!mem_read(c, va, bytes, &t)) {
+            c->icount++;
+            return 1;
+        } /* zero-extended */
+        c->v[rt].d[0] = t;
+        c->v[rt].d[1] = 0;
+    }
+    return 0;
+}
+
+u32 jit_stv(CPU *c, u64 va, u64 pc, u32 desc) {
+    c->cur_insn_pc = pc;
+    unsigned rt = MDESC_RT(desc), bytes = 1u << MDESC_VSZL(desc);
+    if (bytes == 16) {
+        if (!mem_write128(c, va, &c->v[rt])) {
+            c->icount++;
+            return 1;
+        }
+        return 0;
+    }
+    if (!mem_write(c, va, bytes, c->v[rt].d[0])) {
+        c->icount++;
+        return 1;
+    }
+    return 0;
+}
+
+// The Apple callback takes no address or bytes from its argument. The only
+// writer is the thread compiling this cache. All emitted control transfers
+// target checked block entries, the common return thunk, or runtime helpers.
+struct Emission {
+    Emit cursor;
+    JitEnv *env;
+    JBlock block;
+    const IRBlock *ir;
+};
+thread_local Emission *pending;
+
+int generate(void *argument) noexcept {
+    if (argument || !pending)
+        return -1;
+    auto &job = *pending;
+    pending = nullptr;
+    if (job.ir)
+        return be_emit_block(&job.cursor, job.env, &job.block, job.ir);
+    be_emit_thunks(&job.cursor, job.env);
+    return job.cursor.overflow ? -1 : 0;
+}
+PTHREAD_JIT_WRITE_ALLOW_CALLBACKS_NP(generate);
+} // namespace
+
+struct NativeBlocks::Cache {
+    static constexpr size_t capacity = 64 << 20;
+    static constexpr size_t reserve = 32 << 10;
+    struct Page {
+        u64 identity = 0, base = 0, ticket = 0;
+        std::array<const u8 *, pageSize / 4> entries{};
+        std::array<u8, pageSize / 4> heat{};
+    };
+    // Keep two ways per slot so shared libraries and Ark code mapped at
+    // different guest addresses do not continuously evict one another.
+    struct Pair {
+        std::unique_ptr<Page> recent, other;
+        Page &select(u64 identity, u64 base) {
+            if (!recent || recent->identity != identity || recent->base != base) {
+                recent.swap(other);
+                if (!recent)
+                    recent = std::make_unique<Page>();
+            }
+            return *recent;
+        }
+    };
+    std::array<Pair, 2048> pages;
+    JitEnv env{};
+    IRBlock ir{};
+    u8 *memory, *start, *next;
+    u64 ticket = 0;
+
+    explicit Cache(u8 *address) : memory(address), next(address) {
+        env.helper_exec1 = jit_exec1;
+        env.helper_ld = jit_ld;
+        env.helper_st = jit_st;
+        env.helper_ldv = jit_ldv;
+        env.helper_stv = jit_stv;
+        emit(nullptr, 0);
+        start = next;
+    }
+    ~Cache() { munmap(memory, capacity); }
+
+    const u8 *emit(const IRBlock *block, u64 pc) {
+        if (__builtin_available(iOS 17.4, macOS 11.4, *)) {
+            Emission job{{next, next, next + reserve, 0}, &env, {pc}, block};
+            pending = &job;
+            int result = pthread_jit_write_with_callback_np(generate, nullptr);
+            pending = nullptr;
+            if (!result) {
+                auto entry = next;
+                next = job.cursor.rw;
+                sys_icache_invalidate(entry, next - entry);
+                return entry;
+            }
+        }
+        return nullptr;
+    }
+
+    const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm) {
+        // The page objects stay allocated. Invalidate existing links in all
+        // address spaces before overwriting even the first compiled block.
+        if (memory + capacity - next < reserve) {
+            for (auto &pair : pages) {
+                if (pair.recent)
+                    pair.recent->ticket = 0;
+                if (pair.other)
+                    pair.other->ticket = 0;
+            }
+            next = start;
+        }
+        u64 base = down(pc);
+        u64 hash = (imagePage + (base >> 12) * 0x9e3779b97f4a7c15ULL) * 0xbf58476d1ce4e5b9ULL;
+        auto &page = pages[hash >> 53].select(imagePage, base);
+        if (page.identity != imagePage || page.base != base || !page.ticket) {
+            page = {imagePage, base, ++ticket};
+        }
+        env.targets = page.entries.data();
+        auto index = (pc - base) / 4;
+        auto &entry = page.entries[index];
+        if (!entry && page.heat[index] < 6 && ++page.heat[index] == 6) {
+            jit_fe_block(code, pc, &ir, JIT_MAX_BLOCK_INSNS);
+            entry = emit(&ir, pc);
+        }
+        if (entry)
+            vm.executable[(base >> 12) % vm.executable.size()] = {base, page.ticket, &page.ticket,
+                                                                  env.targets};
+        return entry;
+    }
+};
+
+NativeBlocks::NativeBlocks() {
+    if (__builtin_available(iOS 17.4, macOS 11.4, *)) {
+        auto *p = mmap(nullptr, Cache::capacity, PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+        if (p != MAP_FAILED) {
+            cache = std::make_unique<Cache>(static_cast<u8 *>(p));
+            if (cache->next == cache->memory)
+                cache.reset();
+        }
+    }
+}
+
+u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u64 limit) {
+    if (const auto *entry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm)) {
+        auto &env = cache->env;
+        env.c = &cpu;
+        env.dtlb = cpu.m->vm->fast.data();
+        env.itlb = cpu.m->vm->executable.data();
+        env.limit = limit;
+        cpu.m->native = &env;
+        env.enter(&env, entry);
+        u32 word = 0;
+        if (cpu.m->exception)
+            if (auto *at = cpu.m->pointer(cpu.cur_insn_pc, Execute))
+                memcpy(&word, at, sizeof word);
+        return word;
+    }
+    // Sample cold code through the interpreter before spending code space.
+    return pd_run(&cpu, decoded, code, &cpu.m->exception, std::min(limit, cpu.icount + 32));
+}
+#else
+struct NativeBlocks::Cache {};
+NativeBlocks::NativeBlocks() = default;
+u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64, u64 limit) {
+    return pd_run(&cpu, decoded, code, &cpu.m->exception, limit);
+}
+#endif
+NativeBlocks::~NativeBlocks() = default;
