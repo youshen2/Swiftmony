@@ -42,6 +42,26 @@ static void hardLinks(const char *firmware) {
     assert(Guest::call(p, 10, fd, name, stat, 5) == 5 && memcmp(p.pointer(stat, Read), "hello", 5) == 0);
 }
 
+static void storageQuota(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto a = g.text("/data/file"), b = g.text("/data/link", 64), dev = g.text("/dev/block/by-name/userdata", 128);
+    auto fd = Guest::call(p, 56, -100, a, 66, 0600);
+    assert(fd >= 0 && Guest::call(p, 46, fd, 4097) == 0);
+    assert(Guest::call(p, 55, fd, 501, 502) == 0);
+    assert(Guest::call(p, 37, -100, a, -100, b) == 0);
+    constexpr u64 out = Guest::buffer + 256;
+    assert(Guest::call(p, 79, -100, dev, out) == 0 && S_ISBLK(p.get<u32>(out + 16)));
+    assert(Guest::call(p, 44, fd, out) == 0 && p.get<u64>(out + 16) - p.get<u64>(out + 32) == 2);
+    assert(Guest::call(p, 60, 0x80000700, dev, 501, out) == 0);
+    assert(p.get<u64>(out + 16) == 8192 && p.get<u64>(out + 40) == 1);
+    assert(Guest::call(p, 60, 0x80000701, dev, 502, out) == 0 && p.get<u32>(out + 64) == 10);
+    p.uid = 500;
+    p.capabilities[0] = 0;
+    assert(Guest::call(p, 60, 0x80000700, dev, 501, out) == -1);
+}
+
 void filesystemTests(const char *firmware) {
     hardLinks(firmware);
+    storageQuota(firmware);
 }

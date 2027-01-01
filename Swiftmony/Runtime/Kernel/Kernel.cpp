@@ -21,7 +21,7 @@ u64 Kernel::freeKiB() const {
         if (id == task->pid)
             used += task->vm->modified.size() * 4;
     if (!tasks.empty())
-        used += ((512ull << 20) - *tasks.begin()->second->scratch->available) / 1024;
+        used += (Scratch::memorySize - *tasks.begin()->second->scratch->available) / 1024;
     return memoryKiB - std::min(used, memoryKiB);
 }
 

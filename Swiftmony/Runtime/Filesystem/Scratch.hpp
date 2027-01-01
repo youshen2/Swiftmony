@@ -22,8 +22,13 @@ struct Scratch {
         }
     };
     bool systemBoot = false;
-    std::shared_ptr<size_t> available = std::make_shared<size_t>(512 << 20);
-    std::shared_ptr<size_t> dataFree = std::make_shared<size_t>(4ull << 30);
+    static constexpr size_t memorySize = 512 << 20, diskSize = 4ull << 30;
+    std::shared_ptr<size_t> available = std::make_shared<size_t>(memorySize);
+    std::shared_ptr<size_t> dataFree = std::make_shared<size_t>(diskSize);
+    static bool onDisk(std::string_view path) {
+        return path == "/data" || path.starts_with("/data/") || path == "/storage" ||
+               path.starts_with("/storage/") || path == "/log" || path.starts_with("/log/");
+    }
     // Directory entries and open descriptors share an inode. Its link count
     // counts names only, independently of descriptors and file mappings.
     uint64_t nextInode = 1;
@@ -87,6 +92,7 @@ struct Scratch {
                           "/dev/shm",
                           "/dev/pts",
                           "/dev/block",
+                          "/dev/block/by-name",
                           "/dev/socket",
                           "/run",
                           "/var",
@@ -100,6 +106,7 @@ struct Scratch {
                           "/sys/devices/virtual",
                           "/sys/devices/system"})
             nodes[path] = makeNode(S_IFDIR | 0755);
+        nodes["/dev/block/by-name/userdata"] = makeNode(S_IFBLK | 0600);
         nodes["/dev/swiftmony"] = makeNode(S_IFDIR | 0755);
         nodes["/sys/fs/cgroup"] = makeNode(S_IFDIR | 0755);
         nodes["/dev/swiftmony/display"] = makeNode(S_IFCHR | 0660);
@@ -154,7 +161,7 @@ struct Scratch {
             return -20;
         if (nodes.size() >= 65536)
             return -28;
-        bool disk = path.starts_with("/data/") || path.starts_with("/storage/") || path.starts_with("/log/");
+        bool disk = onDisk(path);
         auto &node = nodes[path];
         node = makeNode(mode);
         if (S_ISREG(mode))

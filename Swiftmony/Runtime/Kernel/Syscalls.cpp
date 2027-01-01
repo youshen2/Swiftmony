@@ -490,7 +490,9 @@ s64 Process::filesCall() {
             memcpy(st + 11, &inode->modified, 16);
             memcpy(st + 13, &inode->changed, 16);
         }
-        if (f.path.starts_with("/dev/input/event"))
+        if (f.path == "/dev/block/by-name/userdata")
+            st[4] = 1;
+        else if (f.path.starts_with("/dev/input/event"))
             st[4] = (13 << 8) | (64 + f.path.back() - '0');
         else if (S_ISCHR(f.mode)) {
             // Linux misc devices must have a stable, non-zero st_rdev. OHOS libutils
@@ -1016,7 +1018,7 @@ s64 Process::syscall() {
         u64 info[14] = {now() / 1000000000ull};
         info[4] = Kernel::memoryKiB;
         info[5] = kernel->freeKiB();
-        info[6] = ((512ull << 20) - *scratch->available) / 1024;
+        info[6] = (Scratch::memorySize - *scratch->available) / 1024;
         info[10] = kernel->tasks.size();
         info[13] = 1024;
         put(x[0], info, sizeof info);
@@ -1158,6 +1160,34 @@ s64 Process::syscall() {
         return interfaceStats();
     case 166:
         return std::exchange(mask, (u32)x[0] & 0777);
+    case 60: {
+        // Q_GETQUOTA reports space in bytes and counts each inode once.
+        unsigned type = x[0] & 255;
+        if (((u32)x[0] >> 8) != 0x800007 || type > 2)
+            return -95;
+        if (stringAt(x[1]) != "/dev/block/by-name/userdata")
+            return -19;
+        u32 id = (u32)x[2];
+        bool ownGroup = id == (u32)gid || std::find(groups.begin(), groups.end(), (int)id) != groups.end();
+        if (uid && label != "u:r:storage_daemon:s0" && !(capabilities[0] & (1u << 21)) &&
+            !(type == 0 && id == (u32)uid) && !(type == 1 && ownGroup))
+            return -1;
+        u64 quota[9] = {};
+        std::set<u64> counted;
+        for (auto it = scratch->nodes.lower_bound("/data/");
+             it != scratch->nodes.end() && it->first.starts_with("/data/"); ++it) {
+            auto &e = *it->second;
+            if ((type == 0 ? e.uid : type == 1 ? e.gid : e.project) != id ||
+                (e.links > 1 && !counted.insert(e.id).second))
+                continue;
+            if (e.data)
+                quota[2] += up(e.data->length);
+            ++quota[5];
+        }
+        quota[8] = 0x0a; // QIF_SPACE | QIF_INODES
+        put(x[3], quota, sizeof quota);
+        return 0;
+    }
     case 43:
     case 44: {
         auto descriptor = table->get((int)x[0]);
@@ -1173,11 +1203,11 @@ s64 Process::syscall() {
         u64 statfs[15] = {magic, 4096};
         statfs[8] = 255;
         statfs[9] = 4096;
-        statfs[2] = 1048576;
-        bool data = f.path == "/data" || f.path.starts_with("/data/") || f.path.starts_with("/storage/");
+        bool data = Scratch::onDisk(f.path);
+        statfs[2] = (data ? Scratch::diskSize : Scratch::memorySize) / pageSize;
         statfs[3] = statfs[4] = *(data ? scratch->dataFree : scratch->available) / pageSize;
         statfs[5] = 65536;
-        statfs[6] = 65536 - scratch->nodes.size();
+        statfs[6] = statfs[5] - std::min<u64>(statfs[5], scratch->nodes.size());
         statfs[10] = magic == 0xe0f5e1e2 ? 1 : 0;
         put(x[1], statfs, sizeof statfs);
         return 0;
