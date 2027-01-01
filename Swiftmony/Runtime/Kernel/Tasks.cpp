@@ -57,6 +57,7 @@ s64 Process::cloneTask() {
     child->pending = 0;
     child->signals.clear();
     child->deadline = child->wakeTime = child->wallDeadline = 0;
+    child->defaultTimerSlack = timerSlack;
     child->clearTid = (flags & 0x200000) ? childTid : 0;
     if (stack)
         child->cpu.sp_el[0] = stack;

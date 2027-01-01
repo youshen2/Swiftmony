@@ -276,11 +276,15 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     p.group->cpuTime += p.sliceNanoseconds();
                     p.group->maxRSS = p.peakRSS();
                 }
-                for (auto expiry : {p.deadline, p.wakeTime})
-                    if (expiry && next > expiry)
-                        next = expiry;
-                if (p.wallDeadline)
-                    nextWall = std::min(nextWall, p.wallDeadline);
+                if (p.deadline && p.deadline < next)
+                    next = std::min(next, p.latestWake(p.deadline));
+                if (p.wakeTime && p.wakeTime < next)
+                    next = p.wakeTime;
+                if (p.wallDeadline && p.wallDeadline < nextWall) {
+                    // Device and timerfd readiness have their own precision.
+                    auto expiry = p.wait == Process::Wait::IO ? p.wallDeadline : p.latestWake(p.wallDeadline);
+                    nextWall = std::min(nextWall, expiry);
+                }
             } catch (const std::exception &e) {
                 activeCPU = nullptr;
                 if (p.pid == 1)

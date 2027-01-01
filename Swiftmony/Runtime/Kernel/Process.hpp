@@ -58,8 +58,16 @@ struct Process : Machine {
         return kernel->revision + (pollsBinder ? kernel->binderRevision : 0);
     }
     u64 deadline = 0, wakeTime = 0, wallDeadline = 0;
+    u64 defaultTimerSlack = 50000, timerSlack = defaultTimerSlack;
     u64 now() const { return kernel->now(); }
     bool timeout() const { return deadline && now() >= deadline; }
+    // Slack only affects idle sleep. A runnable peer can still wake this
+    // thread as soon as the original deadline passes.
+    u64 latestWake(u64 expiry) const {
+        if (priority || wait == Wait::Signal)
+            return expiry;
+        return expiry + std::min(timerSlack, UINT64_MAX - expiry);
+    }
     s64 suspend(Wait reason, u64 duration = 0) {
         if (!deadline && duration)
             deadline = now() + duration;

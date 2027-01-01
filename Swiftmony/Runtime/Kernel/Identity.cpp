@@ -155,6 +155,11 @@ s64 Process::identityCall() {
             return -1;
         secureBits = (u32)x[1];
         return 0;
+    case 29: // PR_SET_TIMERSLACK
+        timerSlack = x[1] ? x[1] : defaultTimerSlack;
+        return 0;
+    case 30: // PR_GET_TIMERSLACK
+        return timerSlack;
     case 38:
         if (x[1] != 1)
             return -22;
