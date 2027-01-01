@@ -895,9 +895,21 @@ s64 Process::filesCall() {
             }
         }
         if (d.file.path == "/" || scratch->nodes.contains(d.file.path)) {
-            for (const auto &[path, node] : scratch->nodes)
-                if (Scratch::parent(path) == d.file.path)
+            auto prefix = d.file.path == "/" ? "/" : d.file.path + "/";
+            auto &nodes = scratch->nodes;
+            for (auto it = nodes.lower_bound(prefix); it != nodes.end() && it->first.starts_with(prefix);) {
+                const auto &[path, node] = *it;
+                auto slash = path.find('/', prefix.size());
+                if (slash == std::string::npos) {
                     entries.push_back(node->file(path));
+                    ++it;
+                } else {
+                    // All descendants sort together. Seek past the final '/' prefix.
+                    auto after = path.substr(0, slash + 1);
+                    ++after.back();
+                    it = nodes.lower_bound(after);
+                }
+            }
         }
         u64 used = 0;
         while (d.offset < entries.size()) {
