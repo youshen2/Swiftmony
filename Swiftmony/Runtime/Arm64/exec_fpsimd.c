@@ -243,10 +243,10 @@ static void fp_wr_h(CPU *c, unsigned d, u16 h) { c->v[d].d[0] = h; c->v[d].d[1] 
  * raised by hand, and no FP->int convert is a cast any more — the whole family
  * goes through d_to_u64_exact / d_to_s64_exact, which is also what stops a
  * *libgcc* expansion of the same conversion leaking Inexact on armv7 (see
- * there; that one is not a clang quirk, and gcc has it too). What the source
- * cannot express is an FP op a compiler speculates out of ANY guard —
- * FPRecipStepFused's 0*inf arm, say. No compiler we build with does that
- * today, m22_fpsr pins it, and the escape hatch if one starts is to compile
+ * there; that one is not a clang quirk, and gcc has it too). Apple Clang
+ * also speculates the four scalar fused operations, so exec_fp_dp3 chooses
+ * the signs first. For other guarded operations such as FPRecipStepFused's
+ * 0*inf arm, the escape hatch if a compiler speculates them is to compile
  * this file with -ffp-exception-behavior=strict (clang; measured ~7% on the
  * FP path, which is why it is not on by default).
  * Known corners vs the architecture, deliberate. All were measured against
@@ -1707,21 +1707,17 @@ static void exec_fp_scalar(CPU *c, u32 insn) {
 static void exec_fp_dp3(CPU *c, u32 insn) {
     unsigned ftype = BITS(23, 22), Rm = BITS(20, 16), Ra = BITS(14, 10);
     unsigned Rn = BITS(9, 5), Rd = BITS(4, 0), o1 = BIT(21), o0 = BIT(15);
+    /* Select the signs before executing a single fused operation. Otherwise
+     * Clang can evaluate all four forms and merge their sticky exceptions
+     * (e.g. +inf + 1 * +inf would also evaluate +inf - 1 * +inf).
+     * NaN propagation uses the same signed operands in addend-first order. */
     if (ftype == 3) {                             /* half: fused in double (exact, no double-round) */
         double n = f16_to_f64(fp_rd_h(c, Rn)), m = f16_to_f64(fp_rd_h(c, Rm)),
                a = f16_to_f64(fp_rd_h(c, Ra)), r;
-        if (!o1 && !o0)     r =  a + n * m;       /* FMADD  */
-        else if (!o1)       r =  a - n * m;       /* FMSUB  */
-        else if (o1 && !o0) r = -a - n * m;       /* FNMADD */
-        else                r = -a + n * m;       /* FNMSUB */
-        /* Operand order (addend, n, m), each carrying the FPNeg this
-         * form applies -- FMSUB of a NaN multiplicand returns it negated. */
-        double pa, pn;
-        if (!o1 && !o0) { pa = a;  pn =  n; }        /* FMADD  */
-        else if (!o1)   { pa = a;  pn = -n; }        /* FMSUB  */
-        else if (!o0)   { pa = -a; pn = -n; }        /* FNMADD */
-        else            { pa = -a; pn =  n; }        /* FNMSUB */
-        fp_wr_h(c, Rd, f64_to_f16(fpnan_muladd_d(r, pa, pn, m))); return;
+        if (o1) a = -a;
+        if (o1 != o0) n = -n;
+        r = a + n * m;
+        fp_wr_h(c, Rd, f64_to_f16(fpnan_muladd_d(r, a, n, m))); return;
     }
     if (ftype != 0 && ftype != 1) { fpsimd_undef(c, insn); return; }
     if (ftype == 1) {
@@ -1738,18 +1734,10 @@ static void exec_fp_dp3(CPU *c, u32 insn) {
         double n = fz_in_d(fp_rd_d(c, Rn)), m = fz_in_d(fp_rd_d(c, Rm)),
                a = fz_in_d(fp_rd_d(c, Ra)), r;
         u32 banked = fz_bank();
-        if (!o1 && !o0) r = a64_fma( n, m,  a);   /* FMADD  */
-        else if (!o1)   r = a64_fma(-n, m,  a);   /* FMSUB  */
-        else if (o1 && !o0) r = a64_fma(-n, m, -a); /* FNMADD */
-        else            r = a64_fma( n, m, -a);   /* FNMSUB */
-        /* Operand order (addend, n, m), each carrying the FPNeg this
-         * form applies -- FMSUB of a NaN multiplicand returns it negated. */
-        double pa, pn;
-        if (!o1 && !o0) { pa = a;  pn =  n; }        /* FMADD  */
-        else if (!o1)   { pa = a;  pn = -n; }        /* FMSUB  */
-        else if (!o0)   { pa = -a; pn = -n; }        /* FNMADD */
-        else            { pa = -a; pn =  n; }        /* FNMSUB */
-        r = fpnan_muladd_d(r, pa, pn, m);
+        if (o1) a = -a;
+        if (o1 != o0) n = -n;
+        r = a64_fma(n, m, a);
+        r = fpnan_muladd_d(r, a, n, m);
         int flushed; r = fz_out_d(r, &flushed);
         fz_release(banked, flushed);
         fp_wr_d(c, Rd, r);
@@ -1757,18 +1745,10 @@ static void exec_fp_dp3(CPU *c, u32 insn) {
         float n = fz_in_s(fp_rd_s(c, Rn)), m = fz_in_s(fp_rd_s(c, Rm)),
               a = fz_in_s(fp_rd_s(c, Ra)), r;
         u32 banked = fz_bank();
-        if (!o1 && !o0) r = a64_fmaf( n, m,  a);
-        else if (!o1)   r = a64_fmaf(-n, m,  a);
-        else if (o1 && !o0) r = a64_fmaf(-n, m, -a);
-        else            r = a64_fmaf( n, m, -a);
-        /* Operand order (addend, n, m), each carrying the FPNeg this
-         * form applies -- FMSUB of a NaN multiplicand returns it negated. */
-        float pa, pn;
-        if (!o1 && !o0) { pa = a;  pn =  n; }        /* FMADD  */
-        else if (!o1)   { pa = a;  pn = -n; }        /* FMSUB  */
-        else if (!o0)   { pa = -a; pn = -n; }        /* FNMADD */
-        else            { pa = -a; pn =  n; }        /* FNMSUB */
-        r = fpnan_muladd_s(r, pa, pn, m);
+        if (o1) a = -a;
+        if (o1 != o0) n = -n;
+        r = a64_fmaf(n, m, a);
+        r = fpnan_muladd_s(r, a, n, m);
         int flushed; r = fz_out_s(r, &flushed);
         fz_release(banked, flushed);
         fp_wr_s(c, Rd, r);

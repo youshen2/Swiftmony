@@ -100,6 +100,21 @@ static void mappedResize(const char *firmware) {
     assert(!p.pointer(a, Read) && !p.pointer(b, Read) && !child->pointer(a, Read));
 }
 
+static void fusedFlags() {
+    Machine m;
+    auto &cpu = m.cpu;
+    cpu.v[1].s[0] = 0x3f800000; // 1.0
+    cpu.v[2].s[0] = 0x7f800000; // +inf
+    exec_a64(&cpu, 0xd51b443f); // msr fpsr, xzr
+    exec_a64(&cpu, 0x1f020820); // fmadd s0, s1, s2, s2
+    exec_a64(&cpu, 0xd53b4420); // mrs x0, fpsr
+    assert(cpu.v[0].s[0] == 0x7f800000 && cpu.x[0] == 0);
+    exec_a64(&cpu, 0x1f028820); // fmsub s0, s1, s2, s2
+    exec_a64(&cpu, 0xd53b4420);
+    assert(cpu.x[0] == 1); // invalid only for +inf - 1.0 * +inf
+    exec_a64(&cpu, 0xd51b443f);
+}
+
 static void executableImages(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -448,6 +463,7 @@ int main(int argc, char **argv) {
     sharedPages(argv[1]);
     translations(argv[1]);
     mappedResize(argv[1]);
+    fusedFlags();
     executableImages(argv[1]);
     chainedPages(argv[1]);
     eventWaits(argv[1]);
