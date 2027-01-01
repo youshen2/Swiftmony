@@ -969,13 +969,13 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             ir->ninsns++;
             ir_put(ir, IRO_SVC, 0, 0, 0, 0, 0, next, insn);
             return FE_END;
-        case PD_B:
+        case PD_B: case PD_BL:
             ir->ninsns++;
-            ir_put(ir, IRO_JMP, 0, 0, 0, 0, 0, pc + e->imm, 0);
-            return FE_END;
-        case PD_BL:
-            ir->ninsns++;
-            ir_put(ir, IRO_PCREL, 1, 30, 0, 0, 0, next, 0);
+            if (e->op == PD_BL)
+                ir_put(ir, IRO_PCREL, 1, 30, 0, 0, 0, next, 0);
+            /* A branch to the following instruction retires normally but
+             * needs no dispatch. The block builder still stops at page end. */
+            if (e->imm == 4) return FE_CONT;
             ir_put(ir, IRO_JMP, 0, 0, 0, 0, 0, pc + e->imm, 0);
             return FE_END;
         case PD_BCOND:
