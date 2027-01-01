@@ -142,7 +142,12 @@ struct Process : Machine {
         // Keep a bounded time slice even for FIFO/RR so the host remains responsive.
         return std::min(priority ? -20 - priority : policy == 5 ? 19 : nice, inheritedNice);
     }
-    u64 quantum() const { return 65536 - 2048 * effectiveNice(); }
+    u64 quantum() const {
+        // Keep more of a frame's working set hot between blocking calls.
+        // Scale every priority equally and keep interpreted slices short.
+        u64 slice = 65536 - 2048 * effectiveNice();
+        return group->graphics && !cpu.fpcr && kernel->nativeBlocks.enabled() ? 4 * slice : slice;
+    }
     void inheritPriority();
     s64 handOffPriority(Futex key, u64 address, int owner, bool died);
     u64 robustList = 0;
