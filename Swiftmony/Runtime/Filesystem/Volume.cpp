@@ -7,7 +7,7 @@
 #include <deque>
 #include <stdexcept>
 #include <system_error>
-#include <sstream>
+#include <unordered_map>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -531,10 +531,18 @@ struct Volume::Partition {
             throw std::runtime_error(j.err);
     }
 
+    // Directory walks alternate between inode metadata and file data, which
+    // otherwise evict each other from the two image windows on every lookup.
+    std::unordered_map<u64, Node> inodes;
     Node describe(u64 id) {
+        if (auto it = inodes.find(id); it != inodes.end())
+            return it->second;
         Node n{};
         if (!node(j.im, id, n))
             throw std::runtime_error("读取 inode 失败");
+        if (inodes.size() == 4096)
+            inodes.clear();
+        inodes.emplace(id, n);
         return n;
     }
 
@@ -626,11 +634,14 @@ static const std::map<std::string, std::string> aliases = {
 
 static std::deque<std::string> components(const std::string &path) {
     std::deque<std::string> result;
-    std::istringstream stream(path);
-    std::string item;
-    while (std::getline(stream, item, '/'))
-        if (!item.empty() && item != ".")
-            result.push_back(item);
+    for (size_t start = 0; start < path.size();) {
+        auto end = path.find('/', start);
+        if (end == path.npos)
+            end = path.size();
+        if (end != start && !(end == start + 1 && path[start] == '.'))
+            result.emplace_back(path, start, end - start);
+        start = end + 1;
+    }
     return result;
 }
 
@@ -645,7 +656,7 @@ std::optional<File> Volume::find(const std::string &path, bool follow) {
     std::vector<Level> stack;
     unsigned links = 0;
     while (!todo.empty()) {
-        std::string name = todo.front();
+        auto name = std::move(todo.front());
         todo.pop_front();
         if (name == "..") {
             if (!stack.empty())
