@@ -4,6 +4,7 @@
  * interpreter exits for indirect jumps, Apple ARM64 feature selection. */
 /* AArch64 code generator (same-ISA host). Conventions in generated code:
  *   x27 = JitEnv*, x28 = CPU*        (callee-saved, survive helper calls)
+ *   x6-x8                            targets, ITLB, DTLB (caller-saved)
  *   x16/x17                          emitter scratch (IP0/IP1)
  *   x25 = limit, x26 = icount        scheduler state for the current chain
  *   x19-x24, x9-x15                  allocatable pool (guest values)
@@ -22,7 +23,7 @@
 #include <string.h>
 enum { FL_MEM, FL_HOST };
 
-enum { REG_LIMIT = 25, REG_COUNT = 26 };
+enum { REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8, REG_LIMIT = 25, REG_COUNT = 26 };
 static const u8 pool[] = { 19, 20, 21, 22, 23, 24,
                            9, 10, 11, 12, 13, 14, 15 };
 #define POOL_N ((int)sizeof pool)
@@ -360,11 +361,20 @@ static void set_flags_state(BE *be, const IRBlock *ir, int i) {
 
 /* ---- exits ---- */
 
+/* The guest page tables stay fixed for the duration of a chain. Reload
+ * these caller-saved registers on entry and after any C helper. */
+static void load_tables(Emit *e) {
+    _Static_assert(offsetof(JitEnv, itlb) == offsetof(JitEnv, dtlb) + 8, "paired table load");
+    ei(e, enc_ldstp64(1, 0, REG_DTLB, REG_ITLB, 27, offsetof(JitEnv, dtlb)));
+    ei(e, enc_ldr(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
+}
+
 /* Keep the count in a callee-saved register across chained blocks. A helper
  * can observe the architectural counter or retire an instruction itself. */
 static void call_helper(Emit *e) {
     ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
     ei(e, enc_blr(16));
+    load_tables(e);
     ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
 }
 
@@ -379,14 +389,13 @@ static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
     /* Direct branches within the current page can use its table immediately. */
     int local = ((target_pc ^ be->b->pc) & ~4092ULL) == 0;
     if (local) {
-        ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, targets)));
-        ei(e, enc_ldr(3, 16, 16, (unsigned)(target_pc & 4092) * 2));
+        ei(e, enc_ldr(3, 16, REG_TARGETS, (unsigned)(target_pc & 4092) * 2));
         u8 *miss = cbz_fwd(e, 1, 16);
         ei(e, enc_br(16));
         fwd_here(e, miss);
     }
     emit_imm64(e, 16, target_pc);
-    ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
+    if (local) ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
     b_to(e, local ? be->env->epilogue_rx : be->env->chain_rx);
 }
 
@@ -412,6 +421,7 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     ei(e, enc_ldstp64(0, 0, 27, 28, 31, 80));
     ei(e, enc_mov(1, 27, 0));                     /* mov x27, x0            */
     ei(e, enc_ldr(3, 28, 0, (unsigned)offsetof(JitEnv, c)));
+    load_tables(e);
     ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
     ei(e, enc_ldr(3, REG_LIMIT, 27, (unsigned)offsetof(JitEnv, limit)));
     ei(e, enc_br(1));                             /* br x1                  */
@@ -484,35 +494,32 @@ static u32 enc_addr(unsigned rd, unsigned rn, unsigned rm) {  /* add Xd,Xn,Xm */
 static u32 enc_cmp(unsigned rn, unsigned rm) { return 0xEB000000u | (rm << 16) | (rn << 5) | 31; }
 
 /* Cross-page branches and returns. Only trusted page tables hold native
- * pointers. On a miss PC is already saved for the regular execute check.
+ * pointers. Keep the PC in x16 until a miss needs the regular execute check.
  * Each block rechecks the quantum, including those entered from here. */
 static void emit_chain(Emit *e) {
     _Static_assert((A64_DTLB_ENTRIES & (A64_DTLB_ENTRIES - 1)) == 0 && sizeof(CodePage) == 32,
                    "code table indexing");
-    ei(e, enc_ldr(3, 16, 28, (unsigned)OFF_PC));
-    ei(e, enc_ldr(3, 0, 27, (unsigned)offsetof(JitEnv, itlb)));
     ei(e, enc_ubfm(1, 1, 16, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
-    ei(e, 0x8b011400u);                        /* add x0,x0,x1,lsl #5 */
+    ei(e, enc_addr(0, REG_ITLB, 1) | (5u << 10));
     ei(e, enc_andi64(1, 16, 52, 53));         /* pc & ~4092, retain misalignment */
-    ei(e, enc_ldr(3, 2, 0, offsetof(CodePage, base)));
+    ei(e, enc_ldstp64(1, 0, 2, 17, 0, offsetof(CodePage, base)));
     ei(e, enc_cmp(1, 2));
     u8 *miss = bcond_fwd(e, 1);
-    ei(e, enc_ldr(3, 1, 0, offsetof(CodePage, current)));
+    ei(e, enc_ldstp64(1, 0, 1, REG_TARGETS, 0, offsetof(CodePage, current)));
     u8 *empty = cbz_fwd(e, 1, 1);
-    ei(e, enc_ldr(3, 2, 0, offsetof(CodePage, ticket)));
     ei(e, enc_ldr(3, 1, 1, 0));
-    ei(e, enc_cmp(1, 2));
+    ei(e, enc_cmp(1, 17));
     u8 *stale = bcond_fwd(e, 1);
-    ei(e, enc_ldr(3, 2, 0, offsetof(CodePage, targets)));
     ei(e, enc_ubfm(1, 1, 16, 2, 11));         /* index in the page */
-    ei(e, 0xf8617850u);                        /* ldr x16,[x2,x1,lsl #3] */
-    u8 *cold = cbz_fwd(e, 1, 16);
-    ei(e, enc_str(3, 2, 27, (unsigned)offsetof(JitEnv, targets)));
-    ei(e, enc_br(16));
+    ei(e, 0xf8617811u | (REG_TARGETS << 5)); /* ldr x17,[targets,x1,lsl #3] */
+    u8 *cold = cbz_fwd(e, 1, 17);
+    ei(e, enc_str(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
+    ei(e, enc_br(17));
     fwd_here(e, cold);
     fwd_here(e, stale);
     fwd_here(e, empty);
     fwd_here(e, miss);
+    ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
 }
 /* add/sub Xd,Xn,#imm12 (optionally <<12). Returns 0 if not encodable. */
 static int enc_addsub_imm(Emit *e, int sub, unsigned rd, unsigned rn, u64 imm) {
@@ -520,6 +527,20 @@ static int enc_addsub_imm(Emit *e, int sub, unsigned rd, unsigned rn, u64 imm) {
     if ((imm & ~0xfffULL) == 0) { ei(e, base | ((u32)imm << 10) | (rn << 5) | rd); return 1; }
     if ((imm & ~0xfff000ULL) == 0) { ei(e, base | (1u << 22) | ((u32)(imm >> 12) << 10) | (rn << 5) | rd); return 1; }
     return 0;
+}
+
+/* x1 holds the first address, x16 the last page of the access. Load the
+ * page tag and backing pointer together. Check both before using the pointer. */
+static void probe_data(Emit *e, int need, u8 **miss, u8 **denied) {
+    _Static_assert(sizeof(FastPage) == 16, "data table indexing");
+    ei(e, enc_ubfm(1, 17, 1, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
+    ei(e, enc_addr(17, REG_DTLB, 17) | (4u << 10));
+    ei(e, enc_ldstp64(1, 0, 0, 2, 17, 0));
+    ei(e, enc_cmp(0, 16));
+    *miss = bcond_fwd(e, 1);
+    *denied = tbz_fwd(e, 2, need == 2 ? 1 : 0);
+    ei(e, enc_andi64(2, 2, 61, 60));         /* host backing base */
+    ei(e, enc_andi64(16, 1, 0, 11));         /* page offset */
 }
 
 /* Inline memory op (mirrors backend_x86_64.c). Fast path = probe + access
@@ -573,20 +594,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
     } else {
         ei(e, enc_ubfm(1, 16, 1, 12, 63));        /* lsr x16, x1, #12 */
     }
-    ei(e, enc_ubfm(1, 17, 1, 8, 63));             /* lsr x17, x1, #8 */
-    ei(e, enc_andi64(17, 17,                      /* and x17,x17,#(idxmask<<4):
-                                                   * ROR(ones(idxbits), 60) */
-                     (64 - 4) & 63,
-                     (unsigned)__builtin_ctz(A64_DTLB_ENTRIES) - 1));
-    ei(e, enc_ldr(3, 2, 27, (unsigned)offsetof(JitEnv, dtlb)));
-    ei(e, enc_addr(17, 2, 17));                   /* x17 = &dtlb[idx] */
-    ei(e, enc_ldr(3, 2, 17, 0));                  /* tag = ent->page */
-    ei(e, enc_cmp(2, 16));
-    slow1 = bcond_fwd(e, 1);                      /* b.ne slow */
-    ei(e, enc_ldr(3, 2, 17, 8));                  /* pte -> x2 */
-    slow2 = tbz_fwd(e, 2, need == 2 ? 1 : 0);     /* perm bit clear -> slow */
-    ei(e, enc_andi64(2, 2, 61, 60));              /* and x2, x2, #~7 (host) */
-    ei(e, enc_andi64(16, 1, 0, 11));              /* and x16, x1, #0xfff */
+    probe_data(e, need, &slow1, &slow2);
 
     /* ---- fast access (base = x2, page offset = x16; loads -> x16) ---- */
     if (!is_v) {
@@ -707,18 +715,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
      * tag stored for va0's page — any crossing of the span mismatches */
     enc_addsub_imm(e, 0, 16, 1, (u64)(hi - lo - 1));
     ei(e, enc_ubfm(1, 16, 16, 12, 63));           /* lsr x16, x16, #12 */
-    ei(e, enc_ubfm(1, 17, 1, 8, 63));
-    ei(e, enc_andi64(17, 17, (64 - 4) & 63,
-                     (unsigned)__builtin_ctz(A64_DTLB_ENTRIES) - 1));
-    ei(e, enc_ldr(3, 2, 27, (unsigned)offsetof(JitEnv, dtlb)));
-    ei(e, enc_addr(17, 2, 17));
-    ei(e, enc_ldr(3, 2, 17, 0));
-    ei(e, enc_cmp(2, 16));
-    slow1 = bcond_fwd(e, 1);
-    ei(e, enc_ldr(3, 2, 17, 8));
-    slow2 = tbz_fwd(e, 2, need == 2 ? 1 : 0);
-    ei(e, enc_andi64(2, 2, 61, 60));              /* host backing base */
-    ei(e, enc_andi64(16, 1, 0, 11));              /* pageoff of va0 */
+    probe_data(e, need, &slow1, &slow2);
     ei(e, enc_addr(17, 2, 16));                   /* x17 = host ptr va0 */
 
     for (int t = 0; t < k; t++) {
@@ -1672,18 +1669,7 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
             slow1 = cbnz_fwd(e, 1, 16);
         }
         ei(e, enc_ubfm(1, 16, 1, 12, 63));        /* page (aligned: no cross) */
-        ei(e, enc_ubfm(1, 17, 1, 8, 63));
-        ei(e, enc_andi64(17, 17, (64 - 4) & 63,
-                         (unsigned)__builtin_ctz(A64_DTLB_ENTRIES) - 1));
-        ei(e, enc_ldr(3, 2, 27, (unsigned)offsetof(JitEnv, dtlb)));
-        ei(e, enc_addr(17, 2, 17));
-        ei(e, enc_ldr(3, 2, 17, 0));
-        ei(e, enc_cmp(2, 16));
-        slow2 = bcond_fwd(e, 1);                  /* b.ne slow */
-        ei(e, enc_ldr(3, 2, 17, 8));
-        slow3 = tbz_fwd(e, 2, need == 2 ? 1 : 0);
-        ei(e, enc_andi64(2, 2, 61, 60));          /* host base */
-        ei(e, enc_andi64(16, 1, 0, 11));          /* page offset */
+        probe_data(e, need, &slow2, &slow3);
         ei(e, enc_addr(17, 2, 16));               /* x17 = host ptr */
     }
 
@@ -2189,7 +2175,7 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             sync_all(be);
             materialize_flags(be);
             int ha = ra_use(be, o->a);
-            ei(e, enc_str(3, (unsigned)ha, 28, (unsigned)OFF_PC));
+            ei(e, enc_mov(1, 16, (unsigned)ha));
             icount_add(be, o->icnt);
             b_to(e, be->env->chain_rx);
             break;

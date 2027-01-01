@@ -98,6 +98,33 @@ static void executableImages(const char *firmware) {
     }
 }
 
+static void chainedPages(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr u64 pc = 0x20000;
+    // Load and add in one code page, store and branch back from the next.
+    u32 first[] = {0xf9400083, 0x8b000063, 0x140003fe};
+    u32 second[] = {0xf9000083, 0xf1000400, 0x54ff7fc1, 0xd4000001};
+    File::Bytes bytes(pageSize * 2);
+    memcpy(bytes.data(), first, sizeof first);
+    memcpy(bytes.data() + pageSize, second, sizeof second);
+    auto image = std::make_shared<Storage>(std::move(bytes), true);
+    p.vm->install(pc, {pc + 2 * pageSize, Read | Execute, false, image, 0, "/system/test"});
+    p.map(Guest::buffer + pageSize, pageSize, Read | Write);
+    for (auto address : {Guest::buffer, Guest::buffer + pageSize - 1}) {
+        u64 zero = 0;
+        p.put(address, &zero, sizeof zero);
+        auto before = p.cpu.icount;
+        p.cpu.pc = pc;
+        p.cpu.x[0] = 32;
+        p.cpu.x[4] = address;
+        p.cpu.x[8] = 124;
+        p.runSlice();
+        assert(p.cpu.icount == before + 32 * 6 + 1 && p.get<u64>(address) == 528);
+        assert(p.cpu.pc == pc + pageSize + sizeof second);
+    }
+}
+
 static void scheduling(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -189,6 +216,7 @@ int main(int argc, char **argv) {
     sharedPages(argv[1]);
     translations(argv[1]);
     executableImages(argv[1]);
+    chainedPages(argv[1]);
     scheduling(argv[1]);
     threadQoS(argv[1]);
     keyringIds(argv[1]);
