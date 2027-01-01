@@ -402,7 +402,20 @@ static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
     /* Direct branches within the current page can use its table immediately. */
     int local = ((target_pc ^ be->b->pc) & ~4092ULL) == 0;
     if (local) {
-        ei(e, enc_ldr(2, 16, REG_TARGETS, (unsigned)(target_pc & 4092)));
+        // Same-page entries in one segment expire together. Jump directly
+        // to their quantum check. Other segments can be recycled separately.
+        if (target_pc == be->b->pc) {
+            b_to(e, be->b->entry);
+            return;
+        }
+        unsigned off = (unsigned)(target_pc & 4092);
+        u32 target = be->b->targets ? be->b->targets[off / 4] : 0;
+        const u8 *base = be->env->code_base;
+        if (target && target / JIT_SEGMENT_BYTES == (be->b->entry - base) / JIT_SEGMENT_BYTES) {
+            b_to(e, base + target);
+            return;
+        }
+        ei(e, enc_ldr(2, 16, REG_TARGETS, off));
         u8 *miss = cbz_fwd(e, 0, 16);
         ei(e, enc_addr(16, REG_CODE, 16));
         ei(e, enc_br(16));

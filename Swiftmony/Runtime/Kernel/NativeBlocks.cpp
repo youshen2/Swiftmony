@@ -171,7 +171,7 @@ struct NativeBlocks::Cache {
     JitEnv env{};
     IRBlock ir{};
     u8 *memory, *start, *next;
-    static constexpr size_t segmentSize = 8 << 20;
+    static constexpr size_t segmentSize = JIT_SEGMENT_BYTES;
     std::array<std::vector<u32 *>, capacity / segmentSize> published;
     std::array<u64, capacity / segmentSize> hits{};
     size_t segment = 0;
@@ -189,9 +189,9 @@ struct NativeBlocks::Cache {
     }
     ~Cache() { munmap(memory, capacity); }
 
-    const u8 *emit(const IRBlock *block, u64 pc) {
+    const u8 *emit(const IRBlock *block, u64 pc, const u32 *targets = nullptr) {
         if (__builtin_available(iOS 17.4, macOS 11.4, *)) {
-            Emission job{{next, next, next + reserve, 0}, &env, {pc}, block};
+            Emission job{{next, next, next + reserve, 0}, &env, {pc, next, targets}, block};
             pending = &job;
             int result = pthread_jit_write_with_callback_np(generate, nullptr);
             pending = nullptr;
@@ -245,7 +245,7 @@ struct NativeBlocks::Cache {
             if (memory + (segment + 1) * segmentSize - next < reserve)
                 advance();
             jit_fe_block(code, pc, &ir, decoded, JIT_MAX_BLOCK_INSNS);
-            auto entry = emit(&ir, pc);
+            auto entry = emit(&ir, pc, page ? page->entries.data() : nullptr);
             if (!entry)
                 return nullptr;
             heat = 0;

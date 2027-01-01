@@ -8,6 +8,7 @@
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define GUEST_PAGE_SIZE 4096
 #define JIT_MAX_BLOCK_INSNS 48
+#define JIT_SEGMENT_BYTES (8u << 20)
 
 /* A guest can only branch to an entry published after an execute check.
  * A page table is stable in memory, its ticket changes on reuse. */
@@ -16,7 +17,11 @@ typedef struct CodePage {
     const u64 *current;
     const u32 *targets;
 } CodePage;
-typedef struct JBlock { u64 pc; } JBlock;
+typedef struct JBlock {
+    u64 pc;
+    const u8 *entry;
+    const u32 *targets;
+} JBlock;
 typedef struct JitEnv {
     CPU *c;
     const FastPage *dtlb;
