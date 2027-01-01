@@ -92,7 +92,8 @@ struct Process : Machine {
     u64 clearTid = 0, waitRevision = 0, signalMask = 0, pending = 0;
     SignalQueue signals;
     SignalInfo takeSignal(int number);
-    u64 blocked = 0, savedMask = 0;
+    u64 blocked = 0;
+    static constexpr u64 signalReturn = 0xffff0000;
     struct AltStack {
         u64 base = 0;
         u32 flags = 2, pad = 0;
@@ -109,11 +110,11 @@ struct Process : Machine {
     s64 handOffPriority(Futex key, u64 address, int owner, bool died);
     u64 robustList = 0;
     std::string threadName;
-    std::shared_ptr<CPU> interrupted;
     void runSlice();
     void dispatch();
     void finishWait(s64 result);
     bool deliverSignal();
+    s64 returnFromSignal();
     void terminate(int code, bool all);
     Futex keyFor(u64 address, bool local);
     void releaseMutexes();

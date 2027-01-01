@@ -331,11 +331,33 @@ SignalInfo Process::takeSignal(int number) {
     return info;
 }
 
+namespace {
+// Linux AArch64 rt_sigframe, followed by the saved frame pointer and link register.
+// Only guest-visible registers are stored on the application's signal stack.
+struct SignalFrame {
+    u64 info[16];
+    u64 flags, link;
+    Process::AltStack stack;
+    u64 mask, reserved[15];
+    alignas(16) u64 fault;
+    u64 regs[31], sp, pc, pstate;
+    struct FPSIMD {
+        u32 magic, size, fpsr, fpcr;
+        V128 vectors[32];
+    };
+    alignas(16) FPSIMD fp;
+    u8 extensions[4096 - sizeof(FPSIMD)];
+    u64 framePointer, returnAddress;
+};
+static_assert(offsetof(SignalFrame, fault) == 304 && offsetof(SignalFrame, fp) == 592);
+static_assert(offsetof(SignalFrame, framePointer) == 4688);
+constexpr u32 fpsimdMagic = 0x46508001;
+constexpr u64 unmaskable = (1ull << 8) | (1ull << 18);
+} // namespace
+
 bool Process::deliverSignal() {
     auto mask = suspending ? signalMask : blocked;
     u64 bits = (pending | group->pending) & ~mask;
-    if (interrupted)
-        bits &= (1ull << 8);
     if (!bits)
         return false;
     int sig = std::countr_zero(bits) + 1;
@@ -356,15 +378,13 @@ bool Process::deliverSignal() {
     if (wait != Wait::None)
         finishWait(-4);
     suspending = false;
-    interrupted = std::make_shared<CPU>(cpu);
-    savedMask = blocked;
-    blocked |= action.mask | ((action.flags & 0x40000000) ? 0 : bit);
-    // AArch64 rt_sigframe starts with siginfo and a 16-byte aligned ucontext.
-    bool alternate = (action.flags & 0x08000000) && signalStack.base && !signalStack.active(cpu.sp_el[0]);
+    bool onStack = signalStack.active(cpu.sp_el[0]);
+    bool alternate = (action.flags & 0x08000000) && signalStack.base && !onStack;
     auto top = alternate ? signalStack.base + signalStack.size : cpu.sp_el[0];
-    u64 stack = (top - 4800) & ~15ull;
-    std::array<u64, 600> frame{};
-    memcpy(frame.data(), &info, sizeof info);
+    SignalFrame saved{};
+    u64 stack = (top - sizeof saved) & ~15ull;
+    auto &frame = saved.info;
+    memcpy(frame, &info, sizeof info);
     if (sig == 31 && trapData >= 0) {
         frame[0] |= u64(trapData) << 32;
         frame[1] = 1;
@@ -377,23 +397,65 @@ bool Process::deliverSignal() {
         frame[2] = (u32)id | (u64(child.uid) << 32);
         frame[3] = (child.code & 127) ? child.code & 127 : child.code >> 8;
     }
-    timerInfo(sig, frame.data());
-    auto uc = frame.data() + 16;
-    memcpy(uc + 2, &signalStack, sizeof signalStack);
-    uc[5] = savedMask;
-    auto context = uc + 22;
-    memcpy(context + 1, cpu.x, 31 * 8);
-    context[32] = cpu.sp_el[0];
-    context[33] = cpu.pc;
-    context[34] = cpu.nzcv;
-    put(stack, frame.data(), sizeof frame);
+    timerInfo(sig, frame);
+    saved.stack = signalStack;
+    if (onStack)
+        saved.stack.flags |= 1;
+    saved.mask = blocked;
+    memcpy(saved.regs, cpu.x, sizeof cpu.x);
+    saved.sp = cpu.sp_el[0];
+    saved.pc = cpu.pc;
+    saved.pstate = cpu.nzcv;
+    fpsr_sync(&cpu);
+    saved.fp.magic = fpsimdMagic;
+    saved.fp.size = sizeof saved.fp;
+    saved.fp.fpsr = cpu.fpsr;
+    saved.fp.fpcr = cpu.fpcr;
+    memcpy(saved.fp.vectors, cpu.v, sizeof cpu.v);
+    saved.framePointer = cpu.x[29];
+    saved.returnAddress = cpu.x[30];
+    if (((alternate || onStack) && !signalStack.active(stack)) ||
+        !transfer(stack, &saved, sizeof saved, true, Write)) {
+        terminate(11, true);
+        return true;
+    }
+    if (action.flags & 0x80000000) // SA_RESETHAND
+        (*group->actions)[sig].handler = 0;
+    if (signalStack.flags & 0x80000000) // SS_AUTODISARM
+        signalStack = {};
+    blocked = (mask | action.mask | ((action.flags & 0x40000000) ? 0 : bit)) & ~unmaskable;
+    cpu.excl_valid = false;
     cpu.sp_el[0] = stack;
     cpu.x[0] = sig;
     cpu.x[1] = stack;
-    cpu.x[2] = stack + 128;
-    cpu.x[30] = 0xffff0000;
+    cpu.x[2] = stack + offsetof(SignalFrame, flags);
+    cpu.x[29] = stack + offsetof(SignalFrame, framePointer);
+    cpu.x[30] = (action.flags & 0x04000000) && action.restorer ? action.restorer : signalReturn;
     cpu.pc = action.handler;
     return true;
+}
+
+s64 Process::returnFromSignal() {
+    SignalFrame saved;
+    if ((cpu.sp_el[0] & 15) || !transfer(cpu.sp_el[0], &saved, sizeof saved, false, Read) ||
+        saved.fp.magic != fpsimdMagic || saved.fp.size != sizeof saved.fp || (saved.pstate & 31)) {
+        terminate(11, true);
+        return 0;
+    }
+    blocked = saved.mask & ~unmaskable;
+    signalStack = saved.stack;
+    signalStack.flags &= ~1u;
+    memcpy(cpu.x, saved.regs, sizeof cpu.x);
+    cpu.sp_el[0] = saved.sp;
+    cpu.pc = saved.pc;
+    cpu.nzcv = saved.pstate & 0xf0000000;
+    cpu.excl_valid = false;
+    fpsr_sync(&cpu);
+    cpu.fpsr = saved.fp.fpsr;
+    cpu.fpcr = saved.fp.fpcr;
+    memcpy(cpu.v, saved.fp.vectors, sizeof cpu.v);
+    fpcr_host_sync(cpu.fpcr);
+    return cpu.x[0];
 }
 
 s64 Process::signalCall() {
@@ -490,7 +552,7 @@ s64 Process::signalCall() {
         if (x[2])
             put(x[2], &blocked, 8);
         if (x[1])
-            blocked = (x[0] == 0 ? (blocked | mask) : x[0] == 1 ? (blocked & ~mask) : mask) & ~0x40100ull;
+            blocked = (x[0] == 0 ? (blocked | mask) : x[0] == 1 ? (blocked & ~mask) : mask) & ~unmaskable;
         return 0;
     }
     if (x[8] == 136) {

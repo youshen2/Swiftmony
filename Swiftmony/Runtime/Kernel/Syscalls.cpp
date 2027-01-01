@@ -999,6 +999,8 @@ s64 Process::syscall() {
     case 240:
     case 424:
         return signalCall();
+    case 139:
+        return returnFromSignal();
     case 140:
     case 141: {
         auto t = x[1] == 0                           ? this
@@ -1294,7 +1296,6 @@ s64 Process::processCall() {
         label = std::exchange(execLabel, {});
     socketLabel.clear();
     fileLabel.clear();
-    interrupted.reset();
     cpu = {};
     cpu.m = this;
     cpu.icount = count;

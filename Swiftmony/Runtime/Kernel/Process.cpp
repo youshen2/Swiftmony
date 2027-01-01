@@ -158,6 +158,11 @@ void Process::startImage(const std::string &path, const std::vector<std::string>
         loaderBase = 0x100000000;
         cpu.pc = loadELF(*this, main.interpreter, loaderBase).entry;
     }
+    // Return through the guest ABI when libc has not supplied its own restorer.
+    constexpr u32 restorer[] = {0xd2801168, 0xd4000001}; // mov x8, #139; svc #0
+    map(signalReturn, pageSize, Read | Write);
+    put(signalReturn, restorer, sizeof restorer);
+    vm->protect(signalReturn, signalReturn + pageSize, Read | Execute);
     constexpr u64 top = 0x7fffff0000;
     map(top - (8 << 20), 8 << 20, Read | Write);
     u64 sp = top;
@@ -230,16 +235,6 @@ void Process::runSlice() {
     fpcr_host_sync(cpu.fpcr);
     u64 limit = cpu.icount + (u64)(65536 - 2048 * effectiveNice());
     while (!exited && wait == Wait::None && cpu.icount < limit && !yielded) {
-        if (interrupted && cpu.pc == 0xffff0000) {
-            auto count = cpu.icount;
-            cpu = *interrupted;
-            cpu.icount = count;
-            cpu.m = this;
-            blocked = savedMask;
-            fpcr_host_sync(cpu.fpcr);
-            interrupted.reset();
-            deliverSignal();
-        }
         cpu.cur_insn_pc = cpu.pc;
         auto base = down(cpu.pc);
         auto code = pointer(base, Execute);
