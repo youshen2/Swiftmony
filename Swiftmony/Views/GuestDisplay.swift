@@ -1,11 +1,10 @@
 import GameController
 import SwiftUI
 
-// Only the display observes individual frames. Toolbar and status changes
-// follow the slower statistics sample in StartupView.
-@Observable final class GuestFrame {
+// Shared on the main actor. Only the display layer changes for a new frame.
+final class GuestFrame {
     var image: CGImage
-    @ObservationIgnored var number: UInt64
+    var number: UInt64
 
     init(_ image: CGImage, number: UInt64) {
         self.image = image
@@ -31,10 +30,8 @@ struct GuestDisplay: View {
             let frame = screen.image
             let scale = min(proxy.size.width / CGFloat(frame.width), proxy.size.height / CGFloat(frame.height))
             let size = CGSize(width: CGFloat(frame.width) * scale, height: CGFloat(frame.height) * scale)
-            Image(decorative: frame, scale: 1)
-                .resizable()
+            TouchSurface(screen: screen, device: device, focus: focus, active: active)
                 .frame(width: size.width, height: size.height)
-                .overlay { TouchSurface(device: device, focus: focus) }
                 .accessibilityLabel("鸿蒙系统画面")
                 .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
@@ -63,14 +60,17 @@ struct GuestDisplay: View {
 // DragGesture folds all fingers into a single drag. UIKit keeps a stable
 // UITouch for each contact and reports cancellations during system gestures.
 private struct TouchSurface: UIViewRepresentable {
+    let screen: GuestFrame
     let device: BootDevice
     enum Focus { case none, hardware, software }
     let focus: Focus
+    let active: Bool
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface()
         view.isMultipleTouchEnabled = true
         view.device = device
+        view.isOpaque = true
         view.addSubview(view.keyboard)
         view.observePointer()
         return view
@@ -81,10 +81,16 @@ private struct TouchSurface: UIViewRepresentable {
             view.releaseInput()
             view.device = device
         }
+        if view.screen !== screen {
+            view.screen = screen
+            view.present()
+        }
+        view.active = active
         view.focus = focus
     }
 
     static func dismantleUIView(_ view: Surface, coordinator: ()) {
+        view.active = false
         view.focus = .none
         view.releaseInput()
     }
@@ -111,6 +117,37 @@ private struct TouchSurface: UIViewRepresentable {
 
     final class Surface: UIView {
         weak var device: BootDevice?
+        var screen: GuestFrame?
+        private var link: CADisplayLink?
+        var active = false {
+            didSet { if active != oldValue { updateLink() } }
+        }
+
+        private func updateLink() {
+            guard active && window != nil else {
+                link?.invalidate()
+                link = nil
+                return
+            }
+            guard link == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(present))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+
+        @objc func present() {
+            guard let screen, let device else { return }
+            let (state, image) = device.read(after: screen.number)
+            if let image {
+                screen.image = image
+                screen.number = state.frames
+            }
+            if layer.contents as AnyObject? !== screen.image {
+                layer.contents = screen.image
+            }
+        }
+
         let keyboard = TextResponder()
         private var slots: [UITouch: UInt8] = [:]
         private var mouseConnected = false
@@ -127,6 +164,7 @@ private struct TouchSurface: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            updateLink()
             updateFocus()
         }
 

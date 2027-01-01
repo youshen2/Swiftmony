@@ -134,12 +134,14 @@ nonisolated final class BootDevice: @unchecked Sendable {
         return !Task.isCancelled
     }
 
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+
     func read(after previous: UInt64) -> (SMState, CGImage?) {
         var frame: CGImage?
         let status = sm_device_read(device, previous) { provider, width, height in
             guard let provider else { return }
             frame = CGImage(width: Int(width), height: Int(height), bitsPerComponent: 8, bitsPerPixel: 32,
-                            bytesPerRow: Int(width) * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bytesPerRow: Int(width) * 4, space: self.colorSpace,
                             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         }

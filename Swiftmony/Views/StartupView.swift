@@ -117,7 +117,7 @@ struct StartupView: View {
                     previous = state
                     start = now
                 }
-                try? await Task.sleep(for: .milliseconds(watching ? 33 : 250))
+                try? await Task.sleep(for: .milliseconds(250))
             }
         }
     }
