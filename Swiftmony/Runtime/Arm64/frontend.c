@@ -278,6 +278,8 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
                  * them (be_vop_ok: a64 always, x86 iff FMA3) — the interpreter
                  * fuses via __builtin_fma, so an unfused mul+add would
                  * diverge and is never emitted. */
+                case 0x18: case 0x38: case 0x58: case 0x78: /* FMAXNM/FMINNM, pairwise */
+                case 0x1e: case 0x3e: case 0x5e: case 0x7e: /* FMAX/FMIN, pairwise */
                 case 0x19: case 0x39:            /* FMLA / FMLS (fused) */
                 case 0x1a: case 0x3a:            /* FADD / FSUB */
                 case 0x5b: case 0x5f: case 0x7a: /* FMUL / FDIV / FABD */
@@ -289,8 +291,7 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
                 case 0x1b:                       /* FMULX */
                 case 0x1f: case 0x3f:            /* FRECPS / FRSQRTS */
                     vclass = VC_FX3; break;      /* a64-only (fused step) */
-                default: break;                  /* FMAX/FMIN(NM) + the MAX/
-                                                  * MIN pairwise stay helpers */
+                default: break;
             }
         }
     } else if ((insn & 0x9F200C00u) == 0x0E200000u) {
@@ -329,8 +330,8 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
         }
     } else if ((insn & 0xDF3E0C00u) == 0x5E300800u) {
         /* AdvSIMD scalar pairwise (bits 21:17 = 11000, 11:10 = 10): ADDP.d
-         * and FADDP Sd/Dd. The MAX/MIN-flavored reductions stay helpers with
-         * the FMAX family; so do the lenient encodings the interpreter
+         * and FADDP Sd/Dd. Keep scalar MAX/MIN reductions in the helper
+         * along with the lenient encodings the interpreter
          * accepts (ADDP with size != 3, FADDP with bit23 set). */
         unsigned U = (insn >> 29) & 1, opc = (insn >> 12) & 0x1f;
         if ((U == 0 && opc == 0x1b && ((insn >> 22) & 3) == 3) ||
@@ -451,8 +452,7 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
         /* AdvSIMD three-same, FP16 page (bit22=1, bit21=0, bits[15:14]=0,
          * bit10=1). Its own encoding; key = (U<<4)|(a<<3)|op3. Arith is
          * NaN-gated/self-counting; compares are exact masks. FMAX/FMIN(NM)
-         * element-wise and pairwise stay helpers (policy: the whole FMAX
-         * family keeps the interpreter's NaN/±0 ordering). */
+         * element-wise and pairwise use the FP16 helpers. */
         unsigned U = (insn >> 29) & 1, a = (insn >> 23) & 1;
         unsigned op3 = (insn >> 11) & 7;
         switch ((U << 4) | (a << 3) | op3) {

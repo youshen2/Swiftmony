@@ -857,7 +857,7 @@ int be_vop_ok(unsigned vclass, u32 insn) {
         case VC_MINMAX: case VC_MUL3: case VC_PAIRI: case VC_2MISC:
         case VC_ACROSS: case VC_PERM: case VC_DIFF: case VC_SATN:
         case VC_VF3S: case VC_VFCM:
-        case VC_MOVI: case VC_COPY: case VC_F1: case VC_F3:
+        case VC_MOVI: case VC_COPY: case VC_F1: case VC_F2: case VC_F3:
         case VC_FMOVG:
         case VC_CVTIF: case VC_CVTFI: case VC_FCVT:
         case VC_S3S: case VC_SSHIFTI:
@@ -887,13 +887,6 @@ int be_vop_ok(unsigned vclass, u32 insn) {
             return (((insn >> 22) & 3) == 0) ? cpu_has_fp16() : 1;
         case VC_FSMISC:                          /* half page needs FEAT_FP16 */
             return (((insn >> 17) & 0x1f) == 0x1c) ? cpu_has_fp16() : 1;
-        case VC_F2: {
-            /* FMAX/FMIN/FMAXNM/FMINNM (opc 4-7): keep the interpreter helper,
-             * whose fop_d/fop_s carry ARM's NaN propagation and +0/-0 ordering
-             * that a bare fmax/fmin instruction does not. */
-            unsigned opc = (insn >> 12) & 0xf;
-            return opc <= 3 || opc == 8;
-        }
         default:
             return 0;
     }

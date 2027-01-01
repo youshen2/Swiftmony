@@ -183,7 +183,8 @@ enum {
     VC_DIFF,                /* three-register widening and high-half operations */
     VC_SATN,                /* SQXTN, UQXTN and SQXTUN update FPSR.QC */
     VC_VF3S,                /* vector FP 3-same arith: FADD/FSUB/FMUL/FDIV/
-                             * FABD/FADDP, and FMLA/FMLS where the backend can
+                             * FABD/FADDP, FMAX/FMIN(NM) and their pairwise forms,
+                             * and FMLA/FMLS where the backend can
                              * fuse (a64 native; x86 FMA3, else declined).
                              * NaN-gated, self-counting. */
     VC_VFCM,                /* vector FP 3-same compares: FCMEQ/FCMGE/FCMGT/
@@ -251,9 +252,7 @@ enum {
                              * FABD (gated) + FCMEQ/GE/GT/FACGE/FACGT masks
                              * (no gate). a64-only replay; self-counting. */
     VC_FPAIRS,              /* AdvSIMD scalar pairwise: ADDP.d (integer, exact)
-                             * and FADDP Sd/Dd (NaN-gated). Self-counting.
-                             * The MAX/MIN-flavored pairwise reductions stay
-                             * helpers with the rest of the FMAX family. */
+                             * and FADDP Sd/Dd (NaN-gated). Self-counting. */
     VC_FELEM,               /* vector FP by-element FMLA/FMLS/FMUL/FMULX
                              * (.h/.s/.d). a64 replays all (half behind
                              * FEAT_FP16); x86 broadcasts + mulps for FMUL and
