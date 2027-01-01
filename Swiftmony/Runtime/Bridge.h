@@ -30,6 +30,8 @@ void sm_device_audio(SMDevice *device, bool enabled);
 void sm_device_battery(SMDevice *device, uint8_t percent, bool charging, bool plugged);
 SMState sm_device_read(SMDevice *device, uint64_t previousFrame, SMFrame frame);
 void sm_device_touch(SMDevice *device, float x, float y, bool down);
+enum { SMMaxTouches = 10 };
+void sm_device_contact(SMDevice *device, uint8_t slot, float x, float y, bool down);
 void sm_device_key(SMDevice *device, uint16_t code, bool down);
 char *sm_boot(SMDevice *device, const char *directory, const char *model, const char *serial,
               const uint8_t *storageKey, SMProgress keepGoing, SMLog output);

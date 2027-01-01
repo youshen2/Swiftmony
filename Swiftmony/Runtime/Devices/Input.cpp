@@ -55,15 +55,29 @@ void Kernel::deliverInput() {
         tasks.begin()->second->scratch->setBattery(battery->percent, battery->charging, battery->plugged);
     std::erase_if(inputs, [](auto &stream) { return stream.expired(); });
     for (auto item : items) {
-        bool start = !d.tracking && item.down;
+        auto &contact = d.contacts[item.slot];
+        bool start = contact.id < 0;
         if (!item.key) {
-            if (start)
-                d.contact = (d.contact + 1) & 65535;
-            if (!d.tracking && !start)
+            if (start && !item.down)
                 continue;
-            d.tracking = item.down;
-            d.lastX = item.x;
-            d.lastY = item.y;
+            d.currentSlot = item.slot;
+            if (start) {
+                contact.id = d.nextContact = (d.nextContact + 1) & 65535;
+                if (!d.touching)
+                    d.primarySlot = item.slot;
+                ++d.touching;
+            }
+            if (!item.down) {
+                --d.touching;
+                contact.id = -1;
+                if (d.touching && item.slot == d.primarySlot) {
+                    auto next = std::find_if(d.contacts.begin(), d.contacts.end(), [](auto &c) { return c.id >= 0; });
+                    d.primarySlot = (int)(next - d.contacts.begin());
+                }
+            } else {
+                contact.x = item.x;
+                contact.y = item.y;
+            }
         }
         for (auto &stream : inputs) {
             auto input = stream.lock();
@@ -80,16 +94,18 @@ void Kernel::deliverInput() {
             if (item.key)
                 send(1, item.key, item.down);
             else {
-                if (start || !item.down)
+                if ((start && d.touching == 1) || (!item.down && !d.touching))
                     send(1, touchKey, item.down);
-                send(3, slot, 0);
+                send(3, slot, item.slot);
                 if (start || !item.down)
-                    send(3, tracking, item.down ? d.contact : -1);
+                    send(3, tracking, contact.id);
                 if (item.down) {
                     send(3, posX, item.x);
                     send(3, posY, item.y);
-                    send(3, absX, item.x);
-                    send(3, absY, item.y);
+                }
+                if (d.touching) {
+                    send(3, absX, d.contacts[d.primarySlot].x);
+                    send(3, absY, d.contacts[d.primarySlot].y);
                 }
             }
             send(0, 0, 0);
@@ -125,23 +141,24 @@ s64 Process::inputCall(Descriptor &d) {
         put(x[2], p, used);
         return variable ? used : 0;
     };
-    auto axisValue = [&](u32 axis) {
+    auto axisValue = [&](u32 axis, int index) {
+        const auto &c = s.contacts[axis == absX || axis == absY ? s.primarySlot : index];
         if (axis == absX || axis == posX)
-            return s.lastX;
+            return c.x;
         if (axis == absY || axis == posY)
-            return s.lastY;
-        return axis == tracking ? (s.tracking ? s.contact : -1) : 0;
+            return c.y;
+        return axis == tracking ? c.id : s.currentSlot;
     };
     if (touch && op >= 0x40 && op < 0x80) {
         auto a = op - 0x40;
         int max = a == absX || a == posX   ? s.mode.width - 1
                   : a == absY || a == posY ? s.mode.height - 1
                   : a == tracking          ? 65535
-                  : a == slot              ? 1
+                  : a == slot              ? SMMaxTouches - 1
                                            : -1;
         if (max < 0)
             return -22;
-        int axes[] = {axisValue(a), 0, max, 0, 0, a == slot || a == tracking ? 0 : 13};
+        int axes[] = {axisValue(a, s.currentSlot), 0, max, 0, 0, a == slot || a == tracking ? 0 : 13};
         return copy(axes, sizeof axes);
     }
     switch (op) {
@@ -167,12 +184,16 @@ s64 Process::inputCall(Descriptor &d) {
         if (!touch || length < 4)
             return -22;
         auto code = get<u32>(x[2]);
-        int slots[] = {axisValue(code), code == tracking ? -1 : 0};
-        put(x[2] + 4, slots, std::min<size_t>(sizeof slots, length - 4));
+        if (code != posX && code != posY && code != tracking)
+            return -22;
+        int slots[SMMaxTouches];
+        for (int i = 0; i < SMMaxTouches; ++i)
+            slots[i] = axisValue(code, i);
+        put(x[2] + 4, slots, std::min<size_t>(sizeof slots, (length - 4) & ~3u));
         return 0;
     }
     case 0x18:
-        if (touch && s.tracking)
+        if (touch && s.touching)
             bit(touchKey);
         break;
     case 0x19:

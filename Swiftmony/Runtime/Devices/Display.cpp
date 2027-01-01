@@ -14,11 +14,17 @@ SMState sm_device_read(SMDevice *device, uint64_t previous, SMFrame frame) {
     return device->state;
 }
 void sm_device_touch(SMDevice *device, float x, float y, bool down) {
+    sm_device_contact(device, 0, x, y, down);
+}
+void sm_device_contact(SMDevice *device, uint8_t slot, float x, float y, bool down) {
+    if (slot >= SMMaxTouches)
+        return;
     std::lock_guard guard(device->lock);
     SMDevice::Touch touch{(int)(std::clamp(x, 0.f, 1.f) * (SMDevice::mode.width - 1)),
-                          (int)(std::clamp(y, 0.f, 1.f) * (SMDevice::mode.height - 1)), down};
+                          (int)(std::clamp(y, 0.f, 1.f) * (SMDevice::mode.height - 1)), down, 0, slot};
     auto &queue = device->events;
-    if (down && queue.size() >= 2 && queue.back().down && !queue.back().key && queue[queue.size() - 2].down)
+    auto same = [slot](auto &e) { return e.down && !e.key && e.slot == slot; };
+    if (down && queue.size() >= 2 && same(queue.back()) && same(queue[queue.size() - 2]))
         queue.back() = touch;
     else {
         if (queue.size() >= 256)

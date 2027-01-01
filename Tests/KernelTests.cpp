@@ -2,6 +2,7 @@
 #include <iostream>
 
 void filesystemTests(const char *firmware);
+void inputTests(const char *firmware);
 
 static void resources(const char *firmware) {
     Guest g(firmware);
@@ -128,5 +129,6 @@ int main(int argc, char **argv) {
     keyringIds(argv[1]);
     utsNames(argv[1]);
     filesystemTests(argv[1]);
+    inputTests(argv[1]);
     std::cout << "Guest kernel tests passed\n";
 }

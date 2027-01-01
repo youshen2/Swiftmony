@@ -21,8 +21,8 @@ nonisolated final class BootDevice: @unchecked Sendable {
 
     deinit { sm_device_destroy(device) }
 
-    func touch(_ point: CGPoint, down: Bool) {
-        sm_device_touch(device, Float(point.x), Float(point.y), down)
+    func touch(_ point: CGPoint, down: Bool, slot: UInt8 = 0) {
+        sm_device_contact(device, slot, Float(point.x), Float(point.y), down)
     }
 
     func key(_ code: UInt16) {
