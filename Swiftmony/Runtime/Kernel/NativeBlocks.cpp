@@ -153,6 +153,10 @@ struct NativeBlocks::Cache {
     JitEnv env{};
     IRBlock ir{};
     u8 *memory, *start, *next;
+    static constexpr size_t segmentSize = capacity / 8;
+    std::array<std::vector<const u8 **>, capacity / segmentSize> published;
+    std::array<u64, capacity / segmentSize> hits{};
+    size_t segment = 0;
     u64 ticket = 0;
 
     explicit Cache(u8 *address) : memory(address), next(address) {
@@ -182,24 +186,38 @@ struct NativeBlocks::Cache {
         return nullptr;
     }
 
-    const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm) {
-        // The page objects stay allocated. Invalidate existing links in all
-        // address spaces before overwriting even the first compiled block.
-        if (memory + capacity - next < reserve) {
-            for (auto &pair : pages) {
-                if (pair.recent)
-                    pair.recent->ticket = 0;
-                if (pair.other)
-                    pair.other->ticket = 0;
-            }
-            next = start;
+    // Native branches consult the page's stable target table. Before reusing
+    // a segment, unlink entries that still point into it. A table slot may
+    // have been reused by a different image since it was recorded here.
+    void advance() {
+        // Prefer colder segments. Decay the hit counts so a burst during
+        // startup cannot pin code for the lifetime of the guest.
+        size_t victim = (segment + 1) % published.size();
+        for (size_t i = 0; i < hits.size(); ++i) {
+            if (i != segment && hits[i] < hits[victim])
+                victim = i;
         }
+        for (auto &score : hits)
+            score >>= 1;
+        segment = victim;
+        hits[segment] = 0;
+        auto begin = memory + segment * segmentSize;
+        auto end = begin + segmentSize;
+        auto &slots = published[segment];
+        for (auto slot : slots)
+            if (*slot && *slot >= begin && *slot < end)
+                *slot = nullptr;
+        slots.clear();
+        next = segment ? begin : start;
+    }
+
+    const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm) {
         u64 base = down(pc);
         u64 hash = (imagePage + (base >> 12) * 0x9e3779b97f4a7c15ULL) * 0xbf58476d1ce4e5b9ULL;
         auto &pair = pages[hash >> 53];
         auto *page = pair.find(imagePage, base);
         auto index = (pc - base) / 4;
-        auto entry = page && page->ticket ? page->entries[index] : nullptr;
+        auto entry = page ? page->entries[index] : nullptr;
         if (!entry) {
             auto &sample = samples[hash >> 52];
             if (sample.hash != hash)
@@ -207,16 +225,21 @@ struct NativeBlocks::Cache {
             auto &heat = sample.heat[index];
             if (heat >= 6 || ++heat < 6)
                 return nullptr;
+            if (memory + (segment + 1) * segmentSize - next < reserve)
+                advance();
             jit_fe_block(code, pc, &ir, JIT_MAX_BLOCK_INSNS);
             entry = emit(&ir, pc);
             if (!entry)
                 return nullptr;
             heat = 0;
-            if (!page)
+            if (!page) {
                 page = &pair.acquire();
-            if (page->identity != imagePage || page->base != base || !page->ticket)
                 *page = {imagePage, base, ++ticket};
+            }
+            published[segment].push_back(&page->entries[index]);
             page->entries[index] = entry;
+        } else {
+            ++hits[(entry - memory) / segmentSize];
         }
         env.targets = page->entries.data();
         vm.executable[(base >> 12) % vm.executable.size()] = {base, page->ticket, &page->ticket, env.targets};
