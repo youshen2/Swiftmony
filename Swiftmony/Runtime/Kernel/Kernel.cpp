@@ -16,12 +16,10 @@ Kernel::~Kernel() {
 }
 
 u64 Kernel::freeKiB() const {
-    u64 used = 0;
-    for (auto &[id, task] : tasks)
-        if (id == task->pid)
-            used += task->vm->modified.size() * 4;
-    if (!tasks.empty())
-        used += (Scratch::memorySize - *tasks.begin()->second->scratch->available) / 1024;
+    if (tasks.empty())
+        return memoryKiB;
+    const auto &task = *tasks.begin()->second;
+    u64 used = *task.vm->residentKiB + (Scratch::memorySize - *task.scratch->available) / 1024;
     return memoryKiB - std::min(used, memoryKiB);
 }
 

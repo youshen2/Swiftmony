@@ -27,8 +27,19 @@ struct AddressSpace {
         std::string path;
         bool mayWrite = true;
     };
+    // Fork shares physical pages until a write. Account for each allocation
+    // once per guest, while /proc/<pid>/status still reports every mapping.
+    using Resident = std::shared_ptr<u64>;
+    Resident residentKiB;
+    explicit AddressSpace(Resident usage = std::make_shared<u64>()) : residentKiB(std::move(usage)) {}
     struct alignas(16) Page {
-        u8 data[pageSize]{};
+        u8 data[pageSize];
+        Resident usage;
+        Page(const Resident &count, const u8 *source) : usage(count) {
+            memcpy(data, source, pageSize);
+            *usage += pageSize / 1024;
+        }
+        ~Page() { *usage -= pageSize / 1024; }
     };
     std::map<u64, Region> regions;
     std::map<u64, std::shared_ptr<Page>> modified;

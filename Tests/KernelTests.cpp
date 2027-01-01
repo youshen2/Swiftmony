@@ -36,6 +36,21 @@ static void resources(const char *firmware) {
     assert(Guest::call(p, 153, addr) > 0 && p.get<u64>(addr + 16) == 123);
 }
 
+static void sharedPages(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    g.text("parent");
+    auto available = g.kernel.freeKiB();
+    auto &child = *g.kernel.tasks.at((int)Guest::call(p, 220, 17));
+    assert(g.kernel.freeKiB() == available && child.peakRSS() == p.peakRSS());
+    child.put(Guest::buffer, "child", 6);
+    assert(g.kernel.freeKiB() + pageSize / 1024 == available);
+    assert(p.stringAt(Guest::buffer) == "parent" && child.stringAt(Guest::buffer) == "child");
+    child.terminate(0, true);
+    g.kernel.reap();
+    assert(g.kernel.freeKiB() == available);
+}
+
 static void scheduling(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -124,6 +139,7 @@ int main(int argc, char **argv) {
     if (argc != 2)
         return 2;
     resources(argv[1]);
+    sharedPages(argv[1]);
     scheduling(argv[1]);
     threadQoS(argv[1]);
     keyringIds(argv[1]);

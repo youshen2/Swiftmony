@@ -162,15 +162,15 @@ u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
     if (page != modified.end()) {
         auto &frame = page->second;
         if ((prot & Write) && frame.use_count() > 1)
-            frame = std::make_shared<Page>(*frame);
+            frame = std::make_shared<Page>(residentKiB, frame->data);
         slot = {base,        frame.use_count() == 1 ? r.protection : r.protection & ~Write,
                 frame->data, nullptr,
                 0,           bool(r.protection & Write)};
         return slot.page;
     }
-    static Page zero;
+    alignas(16) static u8 zero[pageSize]{};
     u64 off = r.offset + (base - it->first);
-    auto *source = zero.data;
+    auto *source = zero;
     if (r.file) {
         if (off >= r.file->length)
             return nullptr;
@@ -186,9 +186,7 @@ u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
         return source;
     }
     auto &data = modified[base];
-    data = std::make_shared<Page>();
-    if (r.file)
-        memcpy(data->data, source, pageSize);
+    data = std::make_shared<Page>(residentKiB, source);
     slot = {base, r.protection, data->data, nullptr, 0, true};
     return slot.page;
 }

@@ -1495,7 +1495,7 @@ s64 Process::processCall() {
             task->terminate(0, false);
     releaseMutexes();
     auto count = cpu.icount;
-    vm = std::make_shared<AddressSpace>();
+    vm = std::make_shared<AddressSpace>(vm->residentKiB);
     table = std::make_shared<DescriptorTable>(*table);
     while (!table->closeOnExec.empty())
         closeFile(*table->closeOnExec.begin());
