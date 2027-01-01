@@ -51,7 +51,11 @@ struct StartupView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if frame != nil && task != nil {
                     if state.hasContent {
-                        Button("全屏", systemImage: "arrow.up.left.and.arrow.down.right") { fullScreen = true }
+                        if showKeyboard {
+                            keyboardButton
+                        } else {
+                            Button("全屏", systemImage: "arrow.up.left.and.arrow.down.right") { fullScreen = true }
+                        }
                         Button("运行状态", systemImage: "gauge.with.dots.needle.50percent") { showStatus = true }
                     } else if showBlankDisplay {
                         Button("运行状态", systemImage: "gauge.with.dots.needle.50percent") { showBlankDisplay = false }
@@ -60,12 +64,6 @@ struct StartupView: View {
                     }
                 }
                 Button("启动日志", systemImage: "doc.text") { showLog = true }
-            }
-            if showKeyboard {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("完成") { showKeyboard = false }
-                }
             }
             if task != nil {
                 ToolbarItemGroup(placement: .bottomBar) {

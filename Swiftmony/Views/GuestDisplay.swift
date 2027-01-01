@@ -8,6 +8,12 @@ struct GuestDisplay: View {
     let active: Bool
     @State private var accessory = GCKeyboard.coalesced != nil
 
+    private var focus: TouchSurface.Focus {
+        guard active else { return .none }
+        if showKeyboard { return .software }
+        return accessory ? .hardware : .none
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let scale = min(proxy.size.width / CGFloat(frame.width), proxy.size.height / CGFloat(frame.height))
@@ -15,7 +21,7 @@ struct GuestDisplay: View {
             Image(decorative: frame, scale: 1)
                 .resizable()
                 .frame(width: size.width, height: size.height)
-                .overlay { TouchSurface(device: device, active: active && (showKeyboard || accessory)) }
+                .overlay { TouchSurface(device: device, focus: focus) }
                 .accessibilityLabel("鸿蒙系统画面")
                 .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
@@ -45,12 +51,14 @@ struct GuestDisplay: View {
 // UITouch for each contact and reports cancellations during system gestures.
 private struct TouchSurface: UIViewRepresentable {
     let device: BootDevice
-    let active: Bool
+    enum Focus { case none, hardware, software }
+    let focus: Focus
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface()
         view.isMultipleTouchEnabled = true
         view.device = device
+        view.addSubview(view.keyboard)
         view.observePointer()
         return view
     }
@@ -60,32 +68,19 @@ private struct TouchSurface: UIViewRepresentable {
             view.releaseInput()
             view.device = device
         }
-        view.active = active
+        view.focus = focus
     }
 
     static func dismantleUIView(_ view: Surface, coordinator: ()) {
-        view.active = false
+        view.focus = .none
         view.releaseInput()
     }
 
-    final class Surface: UIView, UIKeyInput {
-        weak var device: BootDevice?
-        private var slots: [UITouch: UInt8] = [:]
-        private var mouseConnected = false
-        private var pointer: CGPoint?
-        private var buttons = 0
-
-        var active = false {
-            didSet {
-                guard active != oldValue else { return }
-                if active {
-                    if window != nil { becomeFirstResponder() }
-                } else {
-                    device?.releaseKeys()
-                    resignFirstResponder()
-                }
-            }
-        }
+    // Only the text responder requests an iOS keyboard. An attached keyboard
+    // can keep sending hardware presses after the user hides the software one.
+    final class TextResponder: UIView, UIKeyInput {
+        override var canBecomeFirstResponder: Bool { true }
+        private var device: BootDevice? { (superview as? Surface)?.device }
 
         // HarmonyOS owns the text and selection. Keep backspace available even
         // when the current field was populated before the keyboard opened.
@@ -99,17 +94,44 @@ private struct TouchSurface: UIViewRepresentable {
 
         func insertText(_ text: String) { device?.type(text) }
         func deleteBackward() { device?.key(14) }
+    }
 
-        override var canBecomeFirstResponder: Bool { active }
+    final class Surface: UIView {
+        weak var device: BootDevice?
+        let keyboard = TextResponder()
+        private var slots: [UITouch: UInt8] = [:]
+        private var mouseConnected = false
+        private var pointer: CGPoint?
+        private var buttons = 0
+
+        var focus = Focus.none {
+            didSet {
+                if focus != oldValue { updateFocus() }
+            }
+        }
+
+        override var canBecomeFirstResponder: Bool { focus == .hardware }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if active && window != nil { becomeFirstResponder() }
+            updateFocus()
+        }
+
+        private func updateFocus() {
+            device?.releaseKeys()
+            guard window != nil else { return }
+            switch focus {
+            case .software: keyboard.becomeFirstResponder()
+            case .hardware: becomeFirstResponder()
+            case .none:
+                keyboard.resignFirstResponder()
+                resignFirstResponder()
+            }
         }
 
         // Leave system shortcuts and presses without a keyboard usage to UIKit.
         private func forward(_ presses: Set<UIPress>, down: Bool) -> Set<UIPress> {
-            guard active, let device else { return presses }
+            guard focus != .none, let device else { return presses }
             return presses.filter { press in
                 guard let key = press.key else { return true }
                 return !device.physicalKey(key.keyCode.rawValue, down: down)
