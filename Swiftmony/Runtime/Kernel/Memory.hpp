@@ -55,7 +55,7 @@ struct AddressSpace {
     };
     std::array<Translation, A64_DTLB_ENTRIES> cache{}, alternate{};
     std::array<FastSet, A64_DTLB_ENTRIES> fast{};
-    std::array<CodePage, A64_DTLB_ENTRIES> executable{};
+    std::array<CodePage, A64_ITLB_ENTRIES> executable{};
     std::shared_ptr<Storage::Invalidate> onResize;
     void flush() {
         onResize.reset();

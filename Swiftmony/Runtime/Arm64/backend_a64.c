@@ -588,9 +588,9 @@ static u32 enc_cmp(unsigned rn, unsigned rm) { return 0xEB000000u | (rm << 16) |
  * code offsets. Keep the PC in x16 until a miss needs the regular execute check.
  * Each block rechecks the quantum, including those entered from here. */
 static void emit_chain(Emit *e, int return_target) {
-    _Static_assert((A64_DTLB_ENTRIES & (A64_DTLB_ENTRIES - 1)) == 0 && sizeof(CodePage) == 32,
+    _Static_assert((A64_ITLB_ENTRIES & (A64_ITLB_ENTRIES - 1)) == 0 && sizeof(CodePage) == 32,
                    "code table indexing");
-    ei(e, enc_ubfm(1, 1, 16, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
+    ei(e, enc_ubfm(1, 1, 16, 12, 11 + __builtin_ctz(A64_ITLB_ENTRIES)));
     ei(e, enc_addr(0, REG_ITLB, 1) | (5u << 10));
     ei(e, enc_andi64(REG_PAGE, 16, 52, 53));         /* pc & ~4092, retain misalignment */
     ei(e, enc_ldstp64(1, 0, 2, 17, 0, offsetof(CodePage, base)));

@@ -138,7 +138,7 @@ void AddressSpace::invalidate(const Storage *file) {
 
 void AddressSpace::invalidate(u64 at, u64 end) {
     // A large mmap can cover every set without touching any cached page.
-    // Check both data ways and the independent instruction tag only once.
+    // Visit each slot at most once, using the size of its own table.
     auto affected = [&](u64 base) { return base >= at && base < end; };
     auto limit = std::min(end, at + cache.size() * pageSize);
     for (auto address = at; address < limit; address += pageSize) {
@@ -151,8 +151,12 @@ void AddressSpace::invalidate(u64 at, u64 end) {
             cache[i] = std::exchange(alternate[i], {});
             fast[i].first = std::exchange(fast[i].second, {});
         }
-        if (affected(executable[i].base))
-            executable[i] = {};
+    }
+    limit = std::min(end, at + executable.size() * pageSize);
+    for (auto address = at; address < limit; address += pageSize) {
+        auto &code = executable[(address >> 12) % executable.size()];
+        if (affected(code.base))
+            code = {};
     }
 }
 

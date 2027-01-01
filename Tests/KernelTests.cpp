@@ -118,7 +118,7 @@ static void fusedFlags() {
 static void executableImages(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
-    constexpr u64 pc = 0x20000, alias = 0x4802223000;
+    constexpr u64 pc = 0x20000, alias = 0x4802a23000;
     // Different libraries reuse the same address across exec and unmap.
     for (u32 value : {17, 42}) {
         // ADR, ADRP, a literal load and BL must follow the active mapping.
@@ -144,7 +144,10 @@ static void executableImages(const char *firmware) {
         }
         if (g.kernel.nativeBlocks.enabled()) {
             assert(slot.targets && slot.targets[0]);
-            assert(slot.targets == p.vm->executable[(alias >> 12) % p.vm->executable.size()].targets);
+            auto &second = p.vm->executable[(alias >> 12) % p.vm->executable.size()];
+            assert(slot.targets == second.targets);
+            assert(p.vm->protect(alias, alias + pageSize, Read));
+            assert(!second.targets && slot.targets);
         }
     }
 }
