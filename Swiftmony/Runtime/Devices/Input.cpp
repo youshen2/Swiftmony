@@ -32,6 +32,24 @@ uint16_t sm_keyboard_code(uint16_t usage) {
     return usage >= 0xe0 && usage <= 0xe7 ? modifiers[usage - 0xe0] : 0;
 }
 
+uint16_t sm_keyboard_character(uint8_t c, bool *shift) {
+    // The guest's keyboard layout is US. Compose Pinyin in its active IME.
+    *shift = c >= 'A' && c <= 'Z';
+    if (*shift || (c >= 'a' && c <= 'z'))
+        return sm_keyboard_code(4 + c - (*shift ? 'A' : 'a'));
+    if (c == '\r')
+        c = '\n';
+    // HID usages 0x1e–0x38 include two positions for the backslash key.
+    constexpr std::string_view plain = "1234567890\n\x1b\b\t -=[]\\\\;'\x60,./";
+    constexpr std::string_view upper = "!@#$%^&*()     _+{}||:\"~<>?";
+    auto i = plain.find(c);
+    if (i == plain.npos) {
+        i = upper.find(c);
+        *shift = i != upper.npos;
+    }
+    return i == plain.npos ? 0 : sm_keyboard_code(0x1e + i);
+}
+
 void Scratch::inputDevices() {
     for (auto path :
          {"/dev/input", "/sys/devices/virtual/input", "/sys/class/input", "/sys/dev", "/sys/dev/char"})

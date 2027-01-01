@@ -57,6 +57,14 @@ nonisolated final class BootDevice: @unchecked Sendable {
         heldKeys.removeAll()
     }
 
+    @MainActor func type(_ text: String) {
+        for byte in text.utf8 {
+            var shift = false
+            let code = sm_keyboard_character(byte, &shift)
+            if code != 0 { key(code, modifiers: shift ? [42] : []) }
+        }
+    }
+
     @MainActor func key(_ code: UInt16, modifiers: [UInt16] = []) {
         guard !heldKeys.contains(code) else { return }
         let temporary = modifiers.filter { !heldKeys.contains($0) }

@@ -4,7 +4,9 @@ import SwiftUI
 struct GuestDisplay: View {
     let frame: CGImage
     let device: BootDevice
+    @Binding var showKeyboard: Bool
     let active: Bool
+    @State private var accessory = GCKeyboard.coalesced != nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -13,18 +15,29 @@ struct GuestDisplay: View {
             Image(decorative: frame, scale: 1)
                 .resizable()
                 .frame(width: size.width, height: size.height)
-                .overlay { TouchSurface(device: device, active: active) }
+                .overlay { TouchSurface(device: device, active: active && (showKeyboard || accessory)) }
                 .accessibilityLabel("鸿蒙系统画面")
                 .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
-        .onAppear { device.keyboard(GCKeyboard.coalesced != nil, source: .accessory) }
+        .onChange(of: showKeyboard, initial: true) { _, visible in
+            device.keyboard(visible)
+        }
+        .onChange(of: accessory, initial: true) { _, connected in
+            device.keyboard(connected, source: .accessory)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            if active { showKeyboard = false }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
-            device.keyboard(true, source: .accessory)
+            accessory = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
+            accessory = false
+        }
+        .onDisappear {
+            device.keyboard(false)
             device.keyboard(false, source: .accessory)
         }
-        .onDisappear { device.keyboard(false, source: .accessory) }
     }
 }
 
@@ -54,7 +67,7 @@ private struct TouchSurface: UIViewRepresentable {
         view.releaseTouches()
     }
 
-    final class Surface: UIView {
+    final class Surface: UIView, UIKeyInput {
         weak var device: BootDevice?
         private var slots: [UITouch: UInt8] = [:]
 
@@ -69,6 +82,19 @@ private struct TouchSurface: UIViewRepresentable {
                 }
             }
         }
+
+        // HarmonyOS owns the text and selection. Keep backspace available even
+        // when the current field was populated before the keyboard opened.
+        var hasText: Bool { true }
+        var keyboardType: UIKeyboardType = .asciiCapable
+        var autocapitalizationType: UITextAutocapitalizationType = .none
+        var autocorrectionType: UITextAutocorrectionType = .no
+        var smartQuotesType: UITextSmartQuotesType = .no
+        var smartDashesType: UITextSmartDashesType = .no
+        var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+
+        func insertText(_ text: String) { device?.type(text) }
+        func deleteBackward() { device?.key(14) }
 
         override var canBecomeFirstResponder: Bool { active }
 

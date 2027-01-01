@@ -35,6 +35,7 @@ void sm_device_contact(SMDevice *device, uint8_t slot, float x, float y, bool do
 void sm_device_key(SMDevice *device, uint16_t code, bool down);
 void sm_device_keyboard(SMDevice *device, bool connected);
 uint16_t sm_keyboard_code(uint16_t hidUsage);
+uint16_t sm_keyboard_character(uint8_t character, bool *shift);
 char *sm_boot(SMDevice *device, const char *directory, const char *model, const char *serial,
               const uint8_t *storageKey, SMProgress keepGoing, SMLog output);
 

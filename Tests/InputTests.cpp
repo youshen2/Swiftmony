@@ -77,6 +77,14 @@ static void keyboard(const char *firmware) {
     sm_device_key(&g.device, sm_keyboard_code(4), false);
     assert(sm_keyboard_code(0x4f) == 106 && sm_keyboard_code(0x58) == 96);
     assert(sm_keyboard_code(0xffff) == 0);
+    bool shift = false;
+    assert(sm_keyboard_character('W', &shift) == 17 && shift);
+    assert(sm_keyboard_character('a', &shift) == 30 && !shift);
+    assert(sm_keyboard_character('@', &shift) == 3 && shift);
+    assert(sm_keyboard_character('?', &shift) == 53 && shift);
+    assert(sm_keyboard_character('\n', &shift) == 28 && !shift);
+    for (int c = 32; c <= 126; ++c)
+        assert(sm_keyboard_character(c, &shift) != 0);
     sm_device_key(&g.device, 172, true);
     g.kernel.deliverInput();
     auto keys = events(g, fd);

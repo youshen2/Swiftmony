@@ -28,7 +28,7 @@ struct StartupView: View {
             if state.saving || state.restoring {
                 ProgressView(state.saving ? "正在保存系统数据" : "正在载入系统数据")
             } else if let frame, let machine, task != nil, state.hasContent || showBlankDisplay {
-                GuestDisplay(frame: frame, device: machine,
+                GuestDisplay(frame: frame, device: machine, showKeyboard: $showKeyboard,
                              active: phase == .active && !showLog && !showStatus && !confirmStop)
                     .background(.black)
                     .defersSystemGestures(on: immersive ? [.horizontal, .bottom] : [])
@@ -37,9 +37,6 @@ struct StartupView: View {
                     }
                     .overlay(alignment: .trailing) {
                         if immersive { controls }
-                    }
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if showKeyboard { GuestKeyboard(device: machine) }
                     }
             } else {
                 status
@@ -63,6 +60,12 @@ struct StartupView: View {
                     }
                 }
                 Button("启动日志", systemImage: "doc.text") { showLog = true }
+            }
+            if showKeyboard {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { showKeyboard = false }
+                }
             }
             if task != nil {
                 ToolbarItemGroup(placement: .bottomBar) {
