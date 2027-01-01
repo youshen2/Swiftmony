@@ -540,16 +540,12 @@ static void ld_home(BE *be, int h, int v) {
 #define OFF_V(n) ((s32)(offsetof(CPU, v) + 16 * (n)))
 
 /* size-log load/store, base reg, offset 0 (host access). szl 0..3 = 1..8B. */
-static u32 enc_ldst0(unsigned szl, int load, unsigned rt, unsigned rn) {
-    return ((u32)szl << 30) | (load ? 0x39400000u : 0x39000000u) |
+static u32 enc_ldst0(unsigned szl, unsigned opc, unsigned rt, unsigned rn) {
+    return ((u32)szl << 30) | 0x39000000u | (opc << 22) |
            (rn << 5) | rt;
 }
 static u32 enc_ubfm(int sf, unsigned rd, unsigned rn, unsigned immr, unsigned imms) {
     return ((u32)sf << 31) | 0x53000000u | ((u32)sf << 22) | (immr << 16) |
-           (imms << 10) | (rn << 5) | rd;
-}
-static u32 enc_sbfm(int sf, unsigned rd, unsigned rn, unsigned immr, unsigned imms) {
-    return ((u32)sf << 31) | 0x13000000u | ((u32)sf << 22) | (immr << 16) |
            (imms << 10) | (rn << 5) | rd;
 }
 static u32 enc_bic(unsigned rd, unsigned rn, unsigned rm) {   /* Xn & ~Xm */
@@ -561,9 +557,9 @@ static u32 enc_andi64(unsigned rd, unsigned rn, unsigned immr, unsigned imms) {
     return 0x92400000u | (immr << 16) | (imms << 10) | (rn << 5) | rd;
 }
 /* size-log load/store, register offset: [Xn, Xm] (option=LSL #0). */
-static u32 enc_ldstr(unsigned szl, int load, unsigned rt, unsigned rn,
+static u32 enc_ldstr(unsigned szl, unsigned opc, unsigned rt, unsigned rn,
                      unsigned rm) {
-    return ((u32)szl << 30) | (load ? 0x38606800u : 0x38206800u) |
+    return ((u32)szl << 30) | 0x38206800u | (opc << 22) |
            (rm << 16) | (rn << 5) | rt;
 }
 static u32 enc_cmp(unsigned rn, unsigned rm) { return 0xEB000000u | (rm << 16) | (rn << 5) | 31; }
@@ -605,25 +601,38 @@ static int enc_addsub_imm(Emit *e, int sub, unsigned rd, unsigned rn, u64 imm) {
     return 0;
 }
 
-/* Use the first address to select the read or write pair. The last byte's
- * page must match its tag. On a hit, x1 + x2 is the host address. */
-static u8 *probe_data(Emit *e, int need) {
+/* A zero offset can use the allocated base directly. Only a slow call
+ * needs the virtual address in x1 in that case. */
+static unsigned data_address(Emit *e, unsigned base, s64 off) {
+    if (!off) return base;
+    u64 mag = off < 0 ? -(u64)off : (u64)off;
+    if (!enc_addsub_imm(e, off < 0, 1, base, mag)) {
+        emit_imm64(e, 16, (u64)off);
+        ei(e, enc_addr(1, base, 16));
+    }
+    return 1;
+}
+
+/* Index by the first byte. Compare the last byte's page against the
+ * complemented tag in both ways, so crossing a page takes the slow path. */
+static u8 *probe_data(Emit *e, int need, unsigned va, unsigned span) {
     _Static_assert(sizeof(FastSet) == 64, "data table indexing");
-    ei(e, enc_ubfm(1, 17, 1, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
+    enc_addsub_imm(e, 0, 16, va, span - 1);
+    ei(e, enc_ubfm(1, 17, va, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
     ei(e, enc_addr(17, REG_DTLB, 17) | (6u << 10));
     ei(e, enc_ldstp64(1, 0, 0, 2, 17, need == 2 ? offsetof(FastPage, write_tag) : 0));
-    ei(e, 0xca300000u);                          /* eon x0, x0, x16 */
+    ei(e, 0xca703000u);                          /* eon x0, x0, x16, lsr #12 */
     return cbnz_fwd(e, 1, 0);
 }
 
-/* A first-way miss preserves the set (x17) and last page (x16). Rejoin
+/* A first-way miss preserves the set (x17) and last address (x16). Rejoin
  * the access immediately after the original CBNZ on a second-way hit.
  * Keeping this probe out of line costs nothing on a first-way hit. */
 static void second_way(Emit *e, u8 *miss, int write) {
     fwd_here(e, miss);
     unsigned off = offsetof(FastSet, second) + (write ? offsetof(FastPage, write_tag) : 0);
     ei(e, enc_ldstp64(1, 0, 0, 2, 17, off));
-    ei(e, 0xca300000u);                          /* eon x0, x0, x16 */
+    ei(e, 0xca703000u);                          /* eon x0, x0, x16, lsr #12 */
     s64 delta = miss - e->rw + 4;
     ei(e, 0xb4000000u | (((u32)(delta >> 2) & 0x7ffffu) << 5)); /* cbz x0, access */
 }
@@ -642,13 +651,15 @@ static void defer_exit(BE *be, u8 *branch, const IROp *op, int count, s64 lo) {
     memcpy(m->vdirty, be->vdirty, sizeof m->vdirty);
 }
 
-/* Inline memory op (mirrors backend_x86_64.c). Fast path = probe + access
- * only: operands and results live in allocated host registers and no guest
- * state is written. The slow branch carries the whole cost: it stores every
- * dirty mapped vreg (keeping the dirty bits — the fast path never ran those
- * stores), calls the helper, and reloads the caller-saved-mapped vregs so
- * both paths converge on the allocator state emission continues with. Loads
- * converge with the extended value in x16; one post-merge ra_def commits it. */
+/* Native load opcodes encode both extension and result width. */
+static unsigned access_op(const IROp *o) {
+    if (o->op == IRO_ST) return 0;
+    if (!MDESC_SIGN(o->aux)) return 1;
+    return MDESC_IS64(o->aux) ? 2 : 3;
+}
+
+/* Reserve each load destination before the probe. A fault sees its old
+ * value; a successful helper reloads it into the same register as a hit. */
 static void emit_mem(BE *be, const IRBlock *ir, int i) {
     Emit *e = be->e;
     const IROp *o = &ir->ops[i];
@@ -659,9 +670,6 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
     unsigned sz = 1u << szl;
     int need = is_st ? 2 : 1;
 
-    /* Reserve loads without marking a fresh slot dirty. The miss snapshot
-     * must preserve the old Vd on a fault and reload the helper's result
-     * on success. Stores read the cached register directly. */
     int hv = -1;
     if (is_v)
         hv = is_st ? vra_use(be, MDESC_RT(desc)) : vra_map(be, MDESC_RT(desc));
@@ -671,52 +679,20 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
     if (o->op == IRO_ST) hb = ra_use(be, o->b);   /* store operand */
     int ha = ra_use(be, o->a);                    /* base */
 
-    /* va = base + offset -> x1 (scratch; also the slow call's arg1) */
-    if (o->imm == 0) {
-        ei(e, enc_mov(1, 1, (unsigned)ha));
-    } else {
-        s64 off = (s64)o->imm;
-        u64 mag = off < 0 ? (u64)(-off) : (u64)off;
-        if (!enc_addsub_imm(e, off < 0, 1, (unsigned)ha, mag)) {
-            emit_imm64(e, 16, (u64)off);
-            ei(e, enc_addr(1, (unsigned)ha, 16));
-        }
-    }
+    unsigned va = data_address(e, ha, (s64)o->imm);
+    int hd = !is_st && !is_v && o->dst != VREG_ZERO ? ra_map_clean(be, o->dst) : 16;
+    u8 *miss = probe_data(e, need, va, sz);
 
-    /* The tag compare uses the LAST byte's page while the index (and the
-     * stored tag) come from the first byte's: a page-crossing access
-     * mismatches and falls to the slow helper — no separate cross gate.
-     * (TBI-tagged VAs mismatch the stripped stored tag the same way.) */
-    if (sz > 1) {
-        enc_addsub_imm(e, 0, 16, 1, sz - 1);      /* x16 = va + sz-1 */
-        ei(e, enc_ubfm(1, 16, 16, 12, 63));       /* lsr x16, x16, #12 */
-    } else {
-        ei(e, enc_ubfm(1, 16, 1, 12, 63));        /* lsr x16, x1, #12 */
-    }
-    u8 *miss = probe_data(e, need);
-
-    /* ---- fast access (x1 = va, x2 = bias; loads -> x16) ---- */
-    if (!is_v) {
-        if (is_st) {
-            ei(e, enc_ldstr(szl, 0, (unsigned)hb, 2, 1));
-        } else {
-            int sign = MDESC_SIGN(desc), is64 = MDESC_IS64(desc);
-            ei(e, enc_ldstr(szl, 1, 16, 2, 1));  /* zero-extended */
-            if (sign) ei(e, enc_sbfm(is64, 16, 16, 0, sz * 8 - 1));
-        }
-    } else {
-        /* SIMD LDR/STR B,H,S,D,Q [x2,x1]. Sub-Q loads zero the upper bits. */
-        u32 op = enc_ldstr(szl & 3, !is_st, (unsigned)hv, 2, 1);
+    if (is_v) {
+        /* SIMD LDR/STR B,H,S,D,Q [x2,va]. Sub-Q loads zero the upper bits. */
+        u32 op = enc_ldstr(szl & 3, !is_st, (unsigned)hv, 2, va);
         ei(e, op | 0x04000000u | (szl == 4 ? 0x00800000u : 0));
+    } else {
+        ei(e, enc_ldstr(szl, access_op(o), is_st ? hb : hd, 2, va));
     }
     defer_exit(be, miss, o, 1, (s64)o->imm);
-
-    /* ---- merge: commit a load to its register ---- */
     if (o->op == IRO_LDV) be->vdirty[MDESC_RT(desc)] = 1;
-    if (o->op == IRO_LD && o->dst != VREG_ZERO) {
-        int hd = ra_def(be, o->dst);
-        ei(e, enc_mov(1, (unsigned)hd, 16));
-    }
+    if (o->op == IRO_LD && o->dst != VREG_ZERO) be->dirty[o->dst] = 1;
     be->fl = FL_MEM;
 }
 
@@ -751,23 +727,9 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
         else hd[t] = (p->dst == VREG_ZERO) ? -1 : ra_map_clean(be, p->dst);
     }
 
-    /* x1 = va0 = base + lo */
-    if (lo == 0) {
-        ei(e, enc_mov(1, 1, (unsigned)ha));
-    } else {
-        u64 mag = lo < 0 ? (u64)(-lo) : (u64)lo;
-        if (!enc_addsub_imm(e, lo < 0, 1, (unsigned)ha, mag)) {
-            emit_imm64(e, 16, (u64)lo);
-            ei(e, enc_addr(1, (unsigned)ha, 16));
-        }
-    }
-
-    /* span-checked probe: compare the run's last byte's page against the
-     * tag stored for va0's page — any crossing of the span mismatches */
-    enc_addsub_imm(e, 0, 16, 1, (u64)(hi - lo - 1));
-    ei(e, enc_ubfm(1, 16, 16, 12, 63));           /* lsr x16, x16, #12 */
-    u8 *miss = probe_data(e, need);
-    ei(e, enc_addr(17, 2, 1));                   /* x17 = host ptr va0 */
+    unsigned va = data_address(e, ha, lo);
+    u8 *miss = probe_data(e, need, va, (unsigned)(hi - lo));
+    ei(e, enc_addr(17, 2, va));                   /* x17 = host ptr va0 */
 
     for (int t = 0; t < k; t++) {
         const IROp *p = &ir->ops[i + t];
@@ -780,15 +742,13 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
             ++t;
             continue;
         }
-        if (d) { enc_addsub_imm(e, 0, 16, 17, d); addr = 16; }
-        if (is_st) {
-            ei(e, enc_ldst0(szl, 0, (unsigned)hb[t], addr));
-        } else {
-            unsigned rt = hd[t] < 0 ? 16u : (unsigned)hd[t];
-            int sign = MDESC_SIGN(p->aux), is64 = MDESC_IS64(p->aux);
-            ei(e, enc_ldst0(szl, 1, rt, addr));   /* zero-extended */
-            if (sign) ei(e, enc_sbfm(is64, rt, rt, 0, (1u << szl) * 8 - 1));
+        unsigned rt = is_st ? hb[t] : hd[t] < 0 ? 16 : hd[t];
+        if (d & ((1u << szl) - 1)) {
+            enc_addsub_imm(e, 0, 16, 17, d);
+            addr = 16;
+            d = 0;
         }
+        ei(e, enc_ldst0(szl, access_op(p), rt, addr) | ((u32)(d >> szl) << 10));
     }
     defer_exit(be, miss, o, k, lo);
     if (!is_st)
@@ -797,8 +757,8 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
     be->fl = FL_MEM;
 }
 
-/* Append after the block's exits. x1 still holds the address from the
- * probe. A fused run preserves it across helper calls in program order. */
+/* The helper expects the address in x1. A fused run preserves it across
+ * successive calls in program order. */
 static void emit_deferred_exit(BE *be, const DeferredExit *m) {
     Emit *e = be->e;
     memcpy(be->v2h, m->v2h, sizeof m->v2h);
@@ -814,6 +774,7 @@ static void emit_deferred_exit(BE *be, const DeferredExit *m) {
         return;
     }
     second_way(e, m->branch, m->op->op == IRO_ST || m->op->op == IRO_STV);
+    if (!m->lo) ei(e, enc_mov(1, 1, be->v2h[m->op->a]));
     slow_store_dirty(be);
     if (m->count > 1) ei(e, enc_str(3, 1, 27, FUSE_VA_SLOT));
     for (int i = 0; i < m->count; ++i) {
@@ -850,9 +811,7 @@ static void emit_deferred_exit(BE *be, const DeferredExit *m) {
         for (int i = 0; i < m->count; ++i) {
             int dst = m->op[i].dst;
             if (dst == VREG_ZERO) continue;
-            if (m->count == 1)
-                ld_home(be, 16, dst);
-            else if (dst >= RESIDENT && !is_caller_saved(be->v2h[dst]))
+            if (dst >= RESIDENT && !is_caller_saved(be->v2h[dst]))
                 v_load_into(be, dst, be->v2h[dst]);
         }
     }
@@ -1773,8 +1732,7 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
             ei(e, enc_andi64(16, 1, 0, szl - 1)); /* and x16, x1, #sz-1 */
             slow1 = cbnz_fwd(e, 1, 16);
         }
-        ei(e, enc_ubfm(1, 16, 1, 12, 63));        /* page (aligned: no cross) */
-        miss = probe_data(e, need);
+        miss = probe_data(e, need, 1, 1);          /* aligned: no cross */
         ei(e, enc_addr(17, 2, 1));               /* x17 = host ptr */
     }
 
