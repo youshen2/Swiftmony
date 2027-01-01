@@ -36,6 +36,8 @@ struct Scratch {
     unsigned long long ueventSequence = 0;
     void emitUevent(const std::string &path, const std::string &action, Endpoint *destination = nullptr);
     void inputDevices();
+    void powerDevices();
+    void setBattery(uint8_t percent, bool charging, bool plugged);
     void putText(const std::string &path, const std::string &value, uint32_t mode = S_IFREG | 0444) {
         nodes[path] = {mode, std::make_shared<Storage>(File::Bytes(value.begin(), value.end()))};
     }
@@ -79,9 +81,8 @@ struct Scratch {
         nodes["/dev/swiftmony/video"] = {S_IFCHR | 0660, {}};
         nodes["/dev/swiftmony/keys"] = {S_IFCHR | 0400, {}};
         inputDevices();
-        for (auto path : {"/sys/devices/system/cpu", "/sys/devices/virtual/power_supply",
-                          "/sys/devices/virtual/power_supply/battery", "/sys/class/power_supply"})
-            nodes[path] = {S_IFDIR | 0755, {}};
+        powerDevices();
+        nodes["/sys/devices/system/cpu"] = {S_IFDIR | 0755, {}};
         const std::string cpus = "/sys/devices/system/cpu/";
         for (auto path : {"online", "possible", "present"})
             putText(cpus + path, "0-" + std::to_string(Processor::count - 1) + "\n");
@@ -90,21 +91,6 @@ struct Scratch {
             nodes[path] = {S_IFDIR | 0755, {}};
             putText(path + "/online", "1\n");
         }
-        const std::string battery = "/sys/devices/virtual/power_supply/battery";
-        putText("/sys/class/power_supply/battery", battery, S_IFLNK | 0777);
-        putText(battery + "/type", "Battery\n");
-        putText(battery + "/present", "1\n");
-        putText(battery + "/status", "Full\n");
-        putText(battery + "/capacity", "100\n");
-        putText(battery + "/health", "Good\n");
-        putText(battery + "/technology", "Li-ion\n");
-        putText(battery + "/uevent",
-                "POWER_SUPPLY_NAME=battery\nPOWER_SUPPLY_STATUS=Full\nPOWER_SUPPLY_PRESENT=1\nPOWER_SUPPLY_"
-                "CAPACITY=100\n",
-                S_IFREG | 0644);
-        putText(battery + "/subsystem", "/sys/class/power_supply", S_IFLNK | 0777);
-        putText(battery + "/voltage_now", "4200000\n");
-        putText(battery + "/temp", "250\n");
         for (auto name : {"binder", "hwbinder", "vndbinder", "ashmem", "access_token_id", "null", "zero",
                           "random", "urandom", "kmsg", "console", "tty"})
             nodes[std::string("/dev/") + name] = {S_IFCHR | 0666, {}};

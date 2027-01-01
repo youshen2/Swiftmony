@@ -5,6 +5,7 @@
 #include <deque>
 #include <atomic>
 #include <mutex>
+#include <optional>
 
 struct Process;
 struct Kernel;
@@ -20,6 +21,11 @@ struct SMDevice {
         uint16_t key = 0;
     };
     std::deque<Touch> events;
+    struct Battery {
+        uint8_t percent;
+        bool charging, plugged;
+    };
+    std::optional<Battery> battery;
     std::atomic_bool inputReady = false;
     uint32_t power = 0;
     bool tracking = false;

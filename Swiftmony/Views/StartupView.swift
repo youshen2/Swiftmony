@@ -74,6 +74,9 @@ struct StartupView: View {
         .onAppear { if machine == nil { start() } }
         .onChange(of: phase) { _, newPhase in machine?.pause(newPhase != .active) }
         .onDisappear { stop() }
+        .task(id: task != nil) {
+            if task != nil { await machine?.observeBattery() }
+        }
         .task(id: task != nil && phase == .active) {
             while !Task.isCancelled && task != nil && phase == .active {
                 refresh()

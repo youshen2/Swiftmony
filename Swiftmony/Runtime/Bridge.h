@@ -26,6 +26,7 @@ typedef void (^SMFrame)(const uint8_t *rgba, uint32_t width, uint32_t height);
 SMDevice *sm_device_create(void);
 void sm_device_destroy(SMDevice *device);
 void sm_device_network(SMDevice *device, bool enabled);
+void sm_device_battery(SMDevice *device, uint8_t percent, bool charging, bool plugged);
 SMState sm_device_read(SMDevice *device, uint64_t previousFrame, SMFrame frame);
 void sm_device_touch(SMDevice *device, float x, float y, bool down);
 void sm_device_key(SMDevice *device, uint16_t code, bool down);

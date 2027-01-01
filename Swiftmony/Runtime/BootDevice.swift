@@ -1,5 +1,7 @@
 import Foundation
 import CoreGraphics
+import Combine
+import class UIKit.UIDevice
 
 // C++ owns the framebuffer lock and the input queue. The boot task retains this
 // object until the last guest thread has stopped, even if the view is dismissed.
@@ -21,6 +23,35 @@ nonisolated final class BootDevice: @unchecked Sendable {
     func key(_ code: UInt16) {
         sm_device_key(device, code, true)
         sm_device_key(device, code, false)
+    }
+
+    // UIDevice monitoring is shared by every window in this process.
+    @MainActor private static var batteryObservers = 0
+    @MainActor private static var monitoringWasEnabled = false
+
+    @MainActor func observeBattery() async {
+        let phone = UIDevice.current
+        if Self.batteryObservers == 0 {
+            Self.monitoringWasEnabled = phone.isBatteryMonitoringEnabled
+            phone.isBatteryMonitoringEnabled = true
+        }
+        Self.batteryObservers += 1
+        defer {
+            Self.batteryObservers -= 1
+            if Self.batteryObservers == 0 {
+                phone.isBatteryMonitoringEnabled = Self.monitoringWasEnabled
+            }
+        }
+        let center = NotificationCenter.default
+        let changes = center.publisher(for: UIDevice.batteryLevelDidChangeNotification)
+            .merge(with: center.publisher(for: UIDevice.batteryStateDidChangeNotification))
+            .map { _ in () }.prepend(())
+        for await _ in changes.values {
+            let level = phone.batteryLevel
+            let state = phone.batteryState
+            guard level >= 0, state != .unknown else { continue }
+            sm_device_battery(device, UInt8((level * 100).rounded()), state == .charging, state != .unplugged)
+        }
     }
 
     func pause(_ value: Bool) {

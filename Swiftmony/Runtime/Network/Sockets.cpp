@@ -172,8 +172,10 @@ s64 Process::socketCall() {
                 return -22;
             s.port = a.port ? a.port : (u32)pid;
             s.subscriptions = a.groups;
-            if (s.netlink == 15 && (a.groups & 1))
+            if (s.netlink == 15 && (a.groups & 1)) {
                 scratch->emitUevent("/sys/devices/virtual/power_supply/battery/uevent", "add", &s);
+                scratch->emitUevent("/sys/devices/virtual/power_supply/usb/uevent", "add", &s);
+            }
             return 0;
         }
         auto name = socketName(*this, x[1], x[2]);

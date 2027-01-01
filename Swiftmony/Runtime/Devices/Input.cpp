@@ -43,11 +43,15 @@ void Scratch::inputDevices() {
 void Kernel::deliverInput() {
     auto &d = *device;
     std::deque<SMDevice::Touch> items;
+    std::optional<SMDevice::Battery> battery;
     {
         std::lock_guard guard(d.lock);
         items.swap(d.events);
+        battery.swap(d.battery);
         d.inputReady = false;
     }
+    if (battery)
+        tasks.begin()->second->scratch->setBattery(battery->percent, battery->charging, battery->plugged);
     std::erase_if(inputs, [](auto &stream) { return stream.expired(); });
     for (auto item : items) {
         bool start = !d.tracking && item.down;
