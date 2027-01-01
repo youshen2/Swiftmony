@@ -3,6 +3,7 @@
 
 void filesystemTests(const char *firmware);
 void inputTests(const char *firmware);
+void displayTests(const char *firmware);
 
 static void resources(const char *firmware) {
     Guest g(firmware);
@@ -163,5 +164,6 @@ int main(int argc, char **argv) {
     utsNames(argv[1]);
     filesystemTests(argv[1]);
     inputTests(argv[1]);
+    displayTests(argv[1]);
     std::cout << "Guest kernel tests passed\n";
 }

@@ -1,0 +1,40 @@
+#include "Guest.hpp"
+
+void displayTests(const char *firmware) {
+    Guest g(firmware);
+    auto &screen = g.device;
+    auto &state = screen.state;
+    screen.bootEvent("bootfail ServiceLaunch name: bootevent.launcher.ready");
+    screen.bootEvent("Handle set param key: bootevent.launcher.ready.extra");
+    assert(!state.launcher);
+    screen.bootEvent("SAMGR: insert SA:4606_159");
+    screen.bootEvent("Handle set param msgId 12 pid 1767 key: bootevent.lockscreen.ready\n");
+    assert(state.windowManager && state.lockScreen && !state.launcher);
+    screen.bootEvent("Handle set param msgId 16 pid 1767 key: bootevent.launcher.ready");
+    assert(state.launcher && !state.hasContent);
+    screen.bootEvent("UnsetBootEvent bootevent.launcher.ready");
+    screen.bootEvent("SAMGR: rm DeadSA:4606_159");
+    assert(!state.launcher && !state.windowManager);
+
+    // The compositor can submit blank frames before the lock screen appears.
+    panel::Frame frame{};
+    frame.count = 1;
+    auto &layer = frame.layers[0];
+    layer.image.fd = -1;
+    layer.destination = {0, 0, 1, 1};
+    layer.alpha = 255;
+    assert(screen.present(g.p, frame) && state.frames == 1 && !state.hasContent);
+    layer.solidColor = 0xff563412;
+    assert(screen.present(g.p, frame) && state.hasContent);
+    __block int reads = 0;
+    SMFrame receive = ^(uint8_t const *rgba, uint32_t width, uint32_t height) {
+        assert(width == SMDevice::mode.width && height == SMDevice::mode.height);
+        assert(rgba[0] == 0x12 && rgba[1] == 0x34 && rgba[2] == 0x56 && rgba[3] == 255);
+        ++reads;
+    };
+    auto current = sm_device_read(&screen, 1, receive);
+    layer.image.fd = 999;
+    assert(!screen.present(g.p, frame));
+    auto unchanged = sm_device_read(&screen, current.frames, receive);
+    assert(unchanged.frames == 2 && reads == 1);
+}

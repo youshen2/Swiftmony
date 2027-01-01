@@ -96,26 +96,29 @@ void SMDevice::bootEvent(const std::string &line) {
     }
     // init also logs the names of its watchdogs before the services start.
     // Accept notifications only from the parameter service and event resets.
-    auto key = line.find(" key: bootevent.");
-    bool ready = key != std::string::npos;
+    constexpr std::string_view set = " key: bootevent.", unset = "UnsetBootEvent bootevent.";
+    auto pos = line.find(set, line.find("Handle set param"));
+    bool ready = pos != std::string::npos;
     if (!ready)
-        key = line.find("UnsetBootEvent bootevent.");
-    if (key == std::string::npos || (ready && line.find("Handle set param") == std::string::npos))
+        pos = line.find(unset);
+    if (pos == std::string::npos)
         return;
+    auto name = std::string_view(line).substr(pos + (ready ? set.size() : unset.size()));
+    name = name.substr(0, name.find_first_of(" \t\r\n"));
     std::lock_guard guard(lock);
-    if (line.find("bootevent.appspawn.started", key) != std::string::npos)
+    if (name == "appspawn.started")
         state.appSpawn = ready;
-    if (line.find("bootevent.appfwk.ready", key) != std::string::npos)
+    else if (name == "appfwk.ready")
         state.framework = ready;
-    if (line.find("bootevent.bms.main.bundles.ready", key) != std::string::npos)
+    else if (name == "bms.main.bundles.ready")
         state.bundles = ready;
-    if (line.find("bootevent.account.ready", key) != std::string::npos)
+    else if (name == "account.ready")
         state.account = ready;
-    if (line.find("bootevent.wms.ready", key) != std::string::npos)
+    else if (name == "wms.ready")
         state.windowManager = ready;
-    if (line.find("bootevent.lockscreen.ready", key) != std::string::npos)
+    else if (name == "lockscreen.ready")
         state.lockScreen = ready;
-    if (line.find("bootevent.launcher.ready", key) != std::string::npos)
+    else if (name == "launcher.ready")
         state.launcher = ready;
 }
 
