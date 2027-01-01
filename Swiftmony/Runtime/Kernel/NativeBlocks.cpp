@@ -275,13 +275,14 @@ u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u
         return word;
     }
     // Sample cold code through the interpreter before spending code space.
-    return pd_run(&cpu, decoded, code, &cpu.m->exception, std::min(limit, cpu.icount + 32));
+    return pd_run(&cpu, decoded, code, &cpu.m->exception, std::min(limit, cpu.icount + 32),
+                  cpu.m->vm->fast.data());
 }
 #else
 struct NativeBlocks::Cache {};
 NativeBlocks::NativeBlocks() = default;
 u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64, u64 limit) {
-    return pd_run(&cpu, decoded, code, &cpu.m->exception, limit);
+    return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, cpu.m->vm->fast.data());
 }
 #endif
 NativeBlocks::~NativeBlocks() = default;

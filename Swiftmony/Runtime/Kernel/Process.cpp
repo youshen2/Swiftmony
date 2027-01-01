@@ -254,7 +254,7 @@ void Process::runSlice() {
             if (slot.imagePage && !cpu.fpcr && kernel->nativeBlocks.enabled()) {
                 insn = kernel->nativeBlocks.run(cpu, kernel->decoded.get(), code, slot.imagePage, limit);
             } else if (!slot.writable && !slot.file) {
-                insn = pd_run(&cpu, kernel->decoded.get(), code, &exception, limit);
+                insn = pd_run(&cpu, kernel->decoded.get(), code, &exception, limit, vm->fast.data());
             } else {
                 memcpy(&insn, code + (cpu.pc - base), 4);
                 cpu.pc += 4;

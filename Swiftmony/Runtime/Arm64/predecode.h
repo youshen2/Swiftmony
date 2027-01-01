@@ -23,7 +23,7 @@
 #ifndef A64_PREDECODE_H
 #define A64_PREDECODE_H
 
-#include "cpu.h"
+#include "mmu.h"
 
 /* All guest tasks share a single 2 MiB table of 16-byte entries. */
 #define PD_BITS 17
@@ -140,7 +140,8 @@ enum {
 /* Execute on a single immutable 4 KiB page. Return the last instruction for
  * diagnostics on exception. Guest writes and syscalls cannot invalidate a
  * cached fetch pointer before the scheduler regains control. */
-u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 limit);
+u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 limit,
+           const FastPage *dtlb);
 
 /* Classify one instruction word into a PDEnt (dense op id + pre-extracted
  * operands; PD_GENERIC when unrecognized). Also the JIT frontend's decoder. */
