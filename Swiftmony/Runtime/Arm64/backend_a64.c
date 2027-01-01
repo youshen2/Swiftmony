@@ -583,12 +583,24 @@ static int enc_addsub_imm(Emit *e, int sub, unsigned rd, unsigned rn, u64 imm) {
 /* Use the first address to select the read or write pair. The last byte's
  * page must match its tag. On a hit, x1 + x2 is the host address. */
 static u8 *probe_data(Emit *e, int need) {
-    _Static_assert(sizeof(FastPage) == 32, "data table indexing");
+    _Static_assert(sizeof(FastSet) == 64, "data table indexing");
     ei(e, enc_ubfm(1, 17, 1, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
-    ei(e, enc_addr(17, REG_DTLB, 17) | (5u << 10));
+    ei(e, enc_addr(17, REG_DTLB, 17) | (6u << 10));
     ei(e, enc_ldstp64(1, 0, 0, 2, 17, need == 2 ? offsetof(FastPage, write_tag) : 0));
     ei(e, 0xca300000u);                          /* eon x0, x0, x16 */
     return cbnz_fwd(e, 1, 0);
+}
+
+/* A first-way miss preserves the set (x17) and last page (x16). Rejoin
+ * the access immediately after the original CBNZ on a second-way hit.
+ * Keeping this probe out of line costs nothing on a first-way hit. */
+static void second_way(Emit *e, u8 *miss, int write) {
+    fwd_here(e, miss);
+    unsigned off = offsetof(FastSet, second) + (write ? offsetof(FastPage, write_tag) : 0);
+    ei(e, enc_ldstp64(1, 0, 0, 2, 17, off));
+    ei(e, 0xca300000u);                          /* eon x0, x0, x16 */
+    s64 delta = miss - e->rw + 4;
+    ei(e, 0xb4000000u | (((u32)(delta >> 2) & 0x7ffffu) << 5)); /* cbz x0, access */
 }
 
 static void defer_memory(BE *be, u8 *branch, const IROp *op, int count, s64 lo) {
@@ -778,7 +790,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
  * probe. A fused run preserves it across helper calls in program order. */
 static void emit_memory_exit(BE *be, const MemoryExit *m) {
     Emit *e = be->e;
-    fwd_here(e, m->branch);
+    second_way(e, m->branch, m->op->op == IRO_ST || m->op->op == IRO_STV);
     memcpy(be->v2h, m->v2h, sizeof m->v2h);
     memcpy(be->dirty, m->dirty, sizeof m->dirty);
     memcpy(be->vv2h, m->vv2h, sizeof m->vv2h);
@@ -1834,8 +1846,8 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
     u8 *done = b_fwd(e);
 
     /* ---- slow path: re-run the insn in the interpreter ---- */
+    second_way(e, miss, !is_load_kind);
     fwd_here(e, slow1);
-    fwd_here(e, miss);
     slow_store_dirty(be);
     ei(e, enc_mov(1, 0, 28));                     /* jit_exec1(c, pc, insn) */
     guest_address(be, 1, o->imm2pc);

@@ -126,10 +126,12 @@ void AddressSpace::invalidate(const Storage *file) {
     for (size_t i = 0; i < cache.size(); ++i) {
         if (cache[i].file == file) {
             cache[i] = {};
-            fast[i] = {};
+            fast[i].first = {};
         }
-        if (alternate[i].file == file)
+        if (alternate[i].file == file) {
             alternate[i] = {};
+            fast[i].second = {};
+        }
     }
 }
 
@@ -162,17 +164,30 @@ bool AddressSpace::protect(u64 at, u64 end, int protection) {
     return true;
 }
 
-u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
-    // Keep the JIT's direct-mapped fast path. On a conflict the most recently
-    // displaced translation can be used without walking both region maps.
-    if (slot.base != base) {
-        auto &other = alternate[(base >> 12) % alternate.size()];
-        if (base && other.base == base && (other.protection & prot) == prot) {
-            std::swap(slot, other);
-            return slot.page;
-        }
-        other = slot;
+u8 *AddressSpace::translate(u64 base, int prot, size_t index) {
+    auto &slot = cache[index];
+    auto &other = alternate[index];
+    auto &tags = fast[index];
+    if (base && other.base == base && (other.protection & prot) == prot) {
+        std::swap(slot, other);
+        std::swap(tags.first, tags.second);
+        return slot.page;
     }
+    // Publish both views together. A failed translation leaves both ways
+    // intact, and a COW write replaces the read-only entry in its own way.
+    auto publish = [&](Translation entry) {
+        if (slot.base != base) {
+            other = slot;
+            tags.second = tags.first;
+        }
+        slot = entry;
+        auto host = reinterpret_cast<uintptr_t>(entry.page);
+        u64 tag = ~(base >> 12), bias = host - base;
+        tags.first = (host & 7) ? FastPage{}
+                                : FastPage{entry.protection & Read ? tag : 0, bias,
+                                           entry.protection & Write ? tag : 0, bias};
+        return entry.page;
+    };
     auto it = regions.upper_bound(base);
     if (it == regions.begin())
         return nullptr;
@@ -184,9 +199,8 @@ u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
         auto &frame = page->second;
         if ((prot & Write) && frame.use_count() > 1)
             frame = std::make_shared<Page>(residentKiB, frame->data);
-        slot = {base,        frame.use_count() == 1 ? r.protection : r.protection & ~Write,
-                frame->data, nullptr, bool(r.protection & Write)};
-        return slot.page;
+        return publish({base, frame.use_count() == 1 ? r.protection : r.protection & ~Write,
+                        frame->data, nullptr, bool(r.protection & Write)});
     }
     alignas(16) static u8 zero[pageSize]{};
     u64 off = r.offset + (base - it->first);
@@ -208,14 +222,13 @@ u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
                 onResize = std::make_shared<Storage::Invalidate>([this](const Storage *file) { invalidate(file); });
             backing->watch(onResize);
         }
-        slot = {base, r.shared ? r.protection : r.protection & ~Write, source, backing,
-                bool(r.protection & Write)};
-        if (r.file && r.file->imagePage && !r.shared && !slot.writable)
-            slot.imagePage = r.file->imagePage + off / pageSize;
-        return source;
+        Translation entry{base, r.shared ? r.protection : r.protection & ~Write, source, backing,
+                          bool(r.protection & Write)};
+        if (r.file && r.file->imagePage && !r.shared && !entry.writable)
+            entry.imagePage = r.file->imagePage + off / pageSize;
+        return publish(entry);
     }
     auto &data = modified[base];
     data = std::make_shared<Page>(residentKiB, source);
-    slot = {base, r.protection, data->data, nullptr, true};
-    return slot.page;
+    return publish({base, r.protection, data->data, nullptr, true});
 }

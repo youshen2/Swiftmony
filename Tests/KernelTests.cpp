@@ -82,9 +82,11 @@ static void mappedResize(const char *firmware) {
     auto child = p.vm->fork();
     *child->pointer(a, Write) = 42;
     assert(p.get<u8>(a) == 42 && p.get<u8>(b) == 42);
-    assert(child->fast[slot].write_tag && p.vm->fast[slot].read_tag);
+    assert(child->fast[slot].first.write_tag && p.vm->fast[slot].first.read_tag);
+    assert(p.vm->fast[slot].second.read_tag);
     assert(Guest::call(p, 46, fd, 256 * 1024) == 0);
-    assert(!child->fast[slot].write_tag && !p.vm->fast[slot].read_tag);
+    assert(!p.vm->fast[slot].second.read_tag);
+    assert(!child->fast[slot].first.write_tag && !p.vm->fast[slot].first.read_tag);
     assert(p.get<u8>(a) == 42 && *child->pointer(a, Read) == 42);
     assert(Guest::call(p, 46, fd, 0) == 0);
     assert(!p.pointer(a, Read) && !p.pointer(b, Read) && !child->pointer(a, Read));

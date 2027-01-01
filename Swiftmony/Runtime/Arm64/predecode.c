@@ -560,14 +560,18 @@ static inline u64 pd_extend_reg(u64 v, unsigned option, unsigned shift) {
 
 /* The scheduler holds this page table for the duration of pd_run. Misses,
  * including split accesses, use the regular fault-aware helpers. */
-static inline void *pd_pointer(const FastPage *dtlb, u64 va, unsigned size, bool write) {
-    const FastPage *page = &dtlb[(va >> 12) % A64_DTLB_ENTRIES];
-    u64 tag = write ? page->write_tag : page->read_tag;
-    if (tag != ~((va + size - 1) >> 12)) return NULL;
+static inline void *pd_pointer(const FastSet *dtlb, u64 va, unsigned size, bool write) {
+    const FastSet *set = &dtlb[(va >> 12) % A64_DTLB_ENTRIES];
+    u64 tag = ~((va + size - 1) >> 12);
+    const FastPage *page = &set->first;
+    if (UNLIKELY((write ? page->write_tag : page->read_tag) != tag)) {
+        page = &set->second;
+        if ((write ? page->write_tag : page->read_tag) != tag) return NULL;
+    }
     return (void *)(uintptr_t)(va + (write ? page->write_bias : page->read_bias));
 }
 
-static inline bool pd_read(CPU *c, const FastPage *dtlb, u64 va, unsigned size, u64 *out) {
+static inline bool pd_read(CPU *c, const FastSet *dtlb, u64 va, unsigned size, u64 *out) {
     const void *p = pd_pointer(dtlb, va, size, false);
     if (!p || size > sizeof *out) return mem_read(c, va, size, out);
     *out = 0;
@@ -575,21 +579,21 @@ static inline bool pd_read(CPU *c, const FastPage *dtlb, u64 va, unsigned size, 
     return true;
 }
 
-static inline bool pd_write(CPU *c, const FastPage *dtlb, u64 va, unsigned size, u64 value) {
+static inline bool pd_write(CPU *c, const FastSet *dtlb, u64 va, unsigned size, u64 value) {
     void *p = pd_pointer(dtlb, va, size, true);
     if (!p || size > sizeof value) return mem_write(c, va, size, value);
     memcpy(p, &value, size);
     return true;
 }
 
-static inline bool pd_read128(CPU *c, const FastPage *dtlb, u64 va, V128 *out) {
+static inline bool pd_read128(CPU *c, const FastSet *dtlb, u64 va, V128 *out) {
     const void *p = pd_pointer(dtlb, va, sizeof *out, false);
     if (!p) return mem_read128(c, va, out);
     memcpy(out, p, sizeof *out);
     return true;
 }
 
-static inline bool pd_write128(CPU *c, const FastPage *dtlb, u64 va, const V128 *value) {
+static inline bool pd_write128(CPU *c, const FastSet *dtlb, u64 va, const V128 *value) {
     void *p = pd_pointer(dtlb, va, sizeof *value, true);
     if (!p) return mem_write128(c, va, value);
     memcpy(p, value, sizeof *value);
@@ -610,7 +614,7 @@ static inline bool pd_write128(CPU *c, const FastPage *dtlb, u64 va, const V128 
  * nearly every dispatch. pd_run executes instructions back-to-back and
  * returns to the scheduler on exception, page change or quantum end. */
 u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 limit,
-           const FastPage *dtlb) {
+           const FastSet *dtlb) {
     const u64 fetchPageBase = c->pc & ~4095ULL;
     /* Range default + per-id overrides: the override is the point. */
 #pragma GCC diagnostic push

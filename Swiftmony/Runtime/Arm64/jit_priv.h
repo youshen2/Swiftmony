@@ -24,7 +24,7 @@ typedef struct JBlock {
 } JBlock;
 typedef struct JitEnv {
     CPU *c;
-    const FastPage *dtlb;
+    const FastSet *dtlb;
     const CodePage *itlb;
     const u32 *targets;
     const u8 *code_base;

@@ -4,6 +4,7 @@
 /* Each pair holds a complemented page number and the host address bias.
  * A zero tag always misses, even for a guest access to page zero. */
 typedef struct FastPage { u64 read_tag, read_bias, write_tag, write_bias; } FastPage;
+typedef struct FastSet { FastPage first, second; } FastSet;
 typedef enum { ACC_READ, ACC_WRITE, ACC_EXEC } AccType;
 bool mem_read(CPU *c, u64 va, unsigned size, u64 *out);
 bool mem_write(CPU *c, u64 va, unsigned size, u64 val);
