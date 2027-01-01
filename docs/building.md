@@ -33,4 +33,4 @@ sh Drivers/build.sh
 python3 Drivers/Software/build.py
 ```
 
-The shell script builds the buffer allocator, display compositor, graphics bridge and video decoder. The Python script downloads and checks the pinned archives in [sources.lock](../Drivers/Software/sources.lock), generates HDF interfaces and builds the software providers. Pass `--cache PATH` to reuse source archives or `--output PATH` to inspect the generated objects in a separate directory. Rebuild the Xcode target to embed the updated drivers.
+The shell script builds the buffer allocator, display compositor, graphics bridge and video decoder. The Python script downloads and checks the pinned archives in [sources.lock](../Drivers/Software/sources.lock), generates HDF interfaces and builds the audio output adapter and software providers. Pass `--cache PATH` to reuse source archives or `--output PATH` to inspect the generated objects in a separate directory. Rebuild the Xcode target to embed the updated drivers.

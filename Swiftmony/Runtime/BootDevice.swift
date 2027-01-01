@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import Combine
 import class UIKit.UIDevice
+import AVFAudio
 
 // C++ owns the framebuffer lock and the input queue. The boot task retains this
 // object until the last guest thread has stopped, even if the view is dismissed.
@@ -10,8 +11,12 @@ nonisolated final class BootDevice: @unchecked Sendable {
     private let condition = NSCondition()
     private var paused = false
 
-    init(networkEnabled: Bool) {
+    init(networkEnabled: Bool, soundEnabled: Bool) {
         sm_device_network(device, networkEnabled)
+        if soundEnabled {
+            try? AVAudioSession.sharedInstance().setCategory(.ambient)
+            sm_device_audio(device, true)
+        }
     }
 
     deinit { sm_device_destroy(device) }

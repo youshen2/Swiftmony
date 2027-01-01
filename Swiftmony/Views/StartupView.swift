@@ -3,6 +3,7 @@ import SwiftUI
 struct StartupView: View {
     let item: Container
     var networkEnabled = false
+    var soundEnabled = true
     @Environment(\.scenePhase) private var phase
     @State private var machine: BootDevice?
     @State private var task: Task<Void, Never>?
@@ -193,7 +194,7 @@ struct StartupView: View {
     }
 
     private func start() {
-        let device = BootDevice(networkEnabled: networkEnabled)
+        let device = BootDevice(networkEnabled: networkEnabled, soundEnabled: soundEnabled)
         machine = device
         frame = nil
         showBlankDisplay = false

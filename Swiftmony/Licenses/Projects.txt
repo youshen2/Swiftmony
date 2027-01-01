@@ -9,7 +9,10 @@ uses Droidmony's HDF ABI definitions, user-authentication transport adapter,
 OpenMAX IL decoder interface and type definitions. Swiftmony supplies the
 virtual display, input routing, VideoToolbox decoder and per-container
 software key storage. The virtual network interfaces and power supply adapt
-the behavior of runtime/net.cc and drivers/helpers/zone.c to iOS.
+the behavior of runtime/net.cc and drivers/helpers/zone.c to iOS. The primary
+audio output adapter is adapted from drivers/audio/audio.cc and uses the
+OpenHarmony Audio VDI headers (Apache-2.0, Huawei Device Co., Ltd., 2023)
+from the same source archive. Swiftmony handles PCM output with AudioQueue.
 
 arm64emu-user by Sylirre, Copyright 2026 Sylirre
 https://github.com/sylirre/arm64emu-user/tree/90fe88ca71794d29eecddc4b8925d68b79a2c342

@@ -53,6 +53,7 @@ File Process::openFile(const std::string &path, bool follow) {
     if (path == "/vendor/lib64/libdisplay_composer_vdi_impl.z.so" ||
         path == "/vendor/lib64/passthrough/indirect/libdisplay_buffer_vdi_impl.z.so" ||
         path == "/vendor/lib64/passthrough/indirect/libOMX_Core.z.so" ||
+        path == "/vendor/lib64/libaudio_primary_impl.z.so" ||
         path == "/vendor/lib64/passthrough/indirect/libboard_buffer_helpers.z.so" ||
         path == "/vendor/lib64/passthrough/indirect/libhuks_ca_hdi.z.so" ||
         path == "/vendor/lib64/libpin_auth_interface_service_3.0.z.so" ||
@@ -436,7 +437,8 @@ s64 Process::filesCall() {
                                                             {"/dev/swiftmony/gpu", 63},
                                                             {"/dev/swiftmony/display", 64},
                                                             {"/dev/swiftmony/keys", 65},
-                                                            {"/dev/swiftmony/video", 66}};
+                                                            {"/dev/swiftmony/video", 66},
+                                                            {"/dev/swiftmony/audio", 67}};
             auto entry = misc.find(f.path);
             if (entry != misc.end())
                 st[4] = (10 << 8) | entry->second;
@@ -536,6 +538,8 @@ s64 Process::filesCall() {
             return graphicsCall((u32)x[1], x[2]);
         if (d.file.path == "/dev/swiftmony/video")
             return videoCall(d, (u32)x[1], x[2]);
+        if (d.file.path == "/dev/swiftmony/audio")
+            return audioCall(d, (u32)x[1], x[2]);
         if (d.file.path == "/dev/swiftmony/display" || (x[1] >= 0x5310 && x[1] <= 0x5313))
             return displayCall(d, (u32)x[1], x[2]);
         if (d.binderIndex >= 0)

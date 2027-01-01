@@ -17,6 +17,7 @@ Swiftmony is an experimental iOS port of [Droidmony](https://github.com/NarYuki/
 - **Manage containers.** Download a firmware package or import a local ZIP. Each container keeps its own encrypted `/data` archive and stores its key in the iOS Keychain.
 - **Start HarmonyOS.** Follow the system services as they start, open the display, and interact with the system using touch and the Back, Home and Power buttons.
 - **Render graphics and video.** An EGL and OpenGL ES bridge draws the interface. VideoToolbox decodes H.264 and HEVC with hardware acceleration when available.
+- **Play system sounds.** The primary HarmonyOS audio driver sends PCM audio to Core Audio. You can toggle sound before starting a container.
 - **Connect over Ethernet.** Optional networking gives HarmonyOS a virtual `eth0` interface with DHCP, DNS and outbound access to the public IPv4 internet.
 - **Follow the device.** HarmonyOS reads the iOS clock, battery level and charging state. The status view shows the guest’s IP address and traffic totals.
 - **Explore the system.** Run the firmware’s shell and command-line tools, inspect boot progress, and share logs from SwiftUI.

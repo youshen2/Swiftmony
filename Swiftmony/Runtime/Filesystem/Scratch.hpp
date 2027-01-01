@@ -80,6 +80,7 @@ struct Scratch {
         nodes["/dev/swiftmony/display"] = {S_IFCHR | 0660, {}};
         nodes["/dev/swiftmony/gpu"] = {S_IFCHR | 0660, {}};
         nodes["/dev/swiftmony/video"] = {S_IFCHR | 0660, {}};
+        nodes["/dev/swiftmony/audio"] = {S_IFCHR | 0660, {}};
         nodes["/dev/swiftmony/keys"] = {S_IFCHR | 0400, {}};
         inputDevices();
         powerDevices();

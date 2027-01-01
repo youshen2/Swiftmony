@@ -19,6 +19,9 @@ const u8 graphics[] = {
 const u8 videoCodec[] = {
 #embed "../../../Drivers/Images/Video.elf"
 };
+const u8 audioDriver[] = {
+#embed "../../../Drivers/Images/Audio.elf"
+};
 const u8 keystore[] = {
 #embed "../../../Drivers/Images/KeyStore.elf"
 };
@@ -105,6 +108,8 @@ File Process::boardFile(const std::string &path) {
         return library(path, allocator);
     if (path == "/vendor/lib64/passthrough/indirect/libOMX_Core.z.so")
         return library(path, videoCodec);
+    if (path == "/vendor/lib64/libaudio_primary_impl.z.so")
+        return library(path, audioDriver);
     if (path.ends_with("/libboard_buffer_helpers.z.so")) {
         // Vendor media libraries also import private metadata types from the
         // buffer VDI. Let the loader resolve those against the matching image,

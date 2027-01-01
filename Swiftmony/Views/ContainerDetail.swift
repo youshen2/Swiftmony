@@ -7,6 +7,7 @@ struct ContainerDetail: View {
     @State private var deleting = false
     @State private var editing: Container?
     @State private var networkEnabled = false
+    @State private var soundEnabled = true
 
     var body: some View {
         if let item = library.containers.first(where: { $0.id == id }) {
@@ -16,8 +17,13 @@ struct ContainerDetail: View {
                     Button { editing = item } label: { Label("编辑设备信息", systemImage: "pencil") }
                 }
                 Section {
-                    NavigationLink { StartupView(item: item, networkEnabled: networkEnabled) } label: {
+                    NavigationLink {
+                        StartupView(item: item, networkEnabled: networkEnabled, soundEnabled: soundEnabled)
+                    } label: {
                         Label("启动系统", systemImage: "power")
+                    }
+                    Toggle(isOn: $soundEnabled) {
+                        Label("播放系统声音", systemImage: "speaker.wave.2")
                     }
                     Toggle(isOn: $networkEnabled) {
                         Label("允许系统联网", systemImage: "network")

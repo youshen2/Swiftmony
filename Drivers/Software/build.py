@@ -68,7 +68,8 @@ def link_stubs():
     dest = Path("obj/abi")
     dest.mkdir(exist_ok=True,parents=True)
     names = {"ld-musl-aarch64.so.1":[("o","__stack_chk_guard"),("f","__stack_chk_fail"),("f","ioctl"),
-                                      ("f","dlopen"),("f","dlsym"),("f","memcmp"),("f","pthread_once")]}
+                                      ("f","dlopen"),("f","dlsym"),("f","memcmp"),("f","pthread_once"),
+                                      ("f","calloc"),("f","strdup"),("f","strcmp"),("f","clock_nanosleep")]}
     for line in (DROID/"names.txt").read_text().splitlines():
         if not line or line.startswith("#"):
             continue
@@ -177,6 +178,14 @@ def build_transport():
     link_guest(objects,"libteec.so","Transport","TEEC_*; tee_*; TeeSocket","")
 
 
+def build_audio():
+    flags = guest_flags() + ["-IDroidmony/drivers/audio"]
+    cppflags = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fvisibility=hidden"]
+    objects = compile_objects("obj/audio", [HERE/"Audio.cpp"], flags, cppflags)
+    link_guest(objects, "libaudio_primary_impl.z.so", "Audio",
+               "AudioManagerCreateIfInstance; AudioManagerDestroyIfInstance", "")
+
+
 def unpack_sources(cache):
     for row in (HERE / "sources.lock").read_text().splitlines():
         digest, archive, url = row.split()
@@ -237,6 +246,7 @@ def main():
         build_auth("pin_auth")
         build_keystore()
         build_transport()
+        build_audio()
         dest.mkdir(parents=True,exist_ok=True)
         for image in sorted(Path("obj").glob("*.elf")):
             shutil.copy2(image,dest/image.name)

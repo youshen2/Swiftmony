@@ -68,6 +68,7 @@ struct Process : Machine {
     unsigned graphicsContext = 0;
     s64 graphicsCall(u32 request, u64 address);
     s64 videoCall(Descriptor &d, u32 request, u64 address);
+    s64 audioCall(Descriptor &d, u32 request, u64 address);
     s64 inputCall(Descriptor &d);
     s64 identityCall();
     s64 tokenCall(u32 request, u64 argument);

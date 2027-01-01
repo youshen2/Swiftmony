@@ -51,6 +51,8 @@
         "OTHER_LDFLAGS": [
           "$(inherited)",
           "-framework",
+          "AudioToolbox",
+          "-framework",
           "VideoToolbox",
           "-framework",
           "CoreMedia",

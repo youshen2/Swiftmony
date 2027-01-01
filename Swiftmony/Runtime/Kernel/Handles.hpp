@@ -6,6 +6,7 @@
 struct Descriptor;
 struct InputStream;
 struct VideoDecoder;
+struct AudioOutput;
 struct InternetSocket;
 struct Ethernet;
 struct MountNamespace;
@@ -83,6 +84,7 @@ struct Descriptor {
     std::shared_ptr<FileNotifications> notifications;
     std::shared_ptr<InputStream> input;
     std::shared_ptr<VideoDecoder> decoder;
+    std::shared_ptr<AudioOutput> audio;
     std::shared_ptr<MountNamespace> mountNamespace;
     std::string directory;
     int flockType = 0;

@@ -14,6 +14,7 @@ struct SMDevice {
     std::mutex lock;
     SMState state{};
     bool network = false;
+    bool audio = false;
     File::Bytes front, back;
     struct Touch {
         int x, y;
