@@ -79,11 +79,6 @@ static u8 *bcond_fwd(Emit *e, unsigned cond) {
     ei(e, 0x54000000u | cond);
     return p;
 }
-static u8 *tbz_fwd(Emit *e, unsigned rt, unsigned bit) {   /* bit < 32 */
-    u8 *p = e->rw;
-    ei(e, 0x36000000u | (bit << 19) | rt);
-    return p;
-}
 static void fwd_here(Emit *e, u8 *p) {
     if (!p || e->overflow) return;
     u32 insn;
@@ -529,18 +524,15 @@ static int enc_addsub_imm(Emit *e, int sub, unsigned rd, unsigned rn, u64 imm) {
     return 0;
 }
 
-/* x1 holds the first address, x16 the last page of the access. Load the
- * page tag and backing pointer together. Check both before using the pointer. */
-static void probe_data(Emit *e, int need, u8 **miss, u8 **denied) {
-    _Static_assert(sizeof(FastPage) == 16, "data table indexing");
+/* Use the first address to select the read or write pair. The last byte's
+ * page must match its tag. On a hit, x1 + x2 is the host address. */
+static u8 *probe_data(Emit *e, int need) {
+    _Static_assert(sizeof(FastPage) == 32, "data table indexing");
     ei(e, enc_ubfm(1, 17, 1, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
-    ei(e, enc_addr(17, REG_DTLB, 17) | (4u << 10));
-    ei(e, enc_ldstp64(1, 0, 0, 2, 17, 0));
-    ei(e, enc_cmp(0, 16));
-    *miss = bcond_fwd(e, 1);
-    *denied = tbz_fwd(e, 2, need == 2 ? 1 : 0);
-    ei(e, enc_andi64(2, 2, 61, 60));         /* host backing base */
-    ei(e, enc_andi64(16, 1, 0, 11));         /* page offset */
+    ei(e, enc_addr(17, REG_DTLB, 17) | (5u << 10));
+    ei(e, enc_ldstp64(1, 0, 0, 2, 17, need == 2 ? offsetof(FastPage, write_tag) : 0));
+    ei(e, 0xca300000u);                          /* eon x0, x0, x16 */
+    return cbnz_fwd(e, 1, 0);
 }
 
 /* Inline memory op (mirrors backend_x86_64.c). Fast path = probe + access
@@ -566,7 +558,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
     if (o->op == IRO_LDV) vra_spill(be, MDESC_RT(desc));
     else if (o->op == IRO_STV) vra_flush(be, MDESC_RT(desc));
 
-    materialize_flags(be);                        /* the probe needs NZCV */
+    materialize_flags(be);                        /* the slow path can call C */
     int hb = -1;
     if (o->op == IRO_ST) hb = ra_use(be, o->b);   /* store operand */
     int ha = ra_use(be, o->a);                    /* base */
@@ -583,7 +575,6 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
         }
     }
 
-    u8 *slow1 = NULL, *slow2 = NULL;
     /* The tag compare uses the LAST byte's page while the index (and the
      * stored tag) come from the first byte's: a page-crossing access
      * mismatches and falls to the slow helper — no separate cross gate.
@@ -594,20 +585,20 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
     } else {
         ei(e, enc_ubfm(1, 16, 1, 12, 63));        /* lsr x16, x1, #12 */
     }
-    probe_data(e, need, &slow1, &slow2);
+    u8 *miss = probe_data(e, need);
 
-    /* ---- fast access (base = x2, page offset = x16; loads -> x16) ---- */
+    /* ---- fast access (x1 = va, x2 = bias; loads -> x16) ---- */
     if (!is_v) {
         if (is_st) {
-            ei(e, enc_ldstr(szl, 0, (unsigned)hb, 2, 16));
+            ei(e, enc_ldstr(szl, 0, (unsigned)hb, 2, 1));
         } else {
             int sign = MDESC_SIGN(desc), is64 = MDESC_IS64(desc);
-            ei(e, enc_ldstr(szl, 1, 16, 2, 16));  /* zero-extended */
+            ei(e, enc_ldstr(szl, 1, 16, 2, 1));  /* zero-extended */
             if (sign) ei(e, enc_sbfm(is64, 16, 16, 0, sz * 8 - 1));
         }
     } else {
         unsigned vd = MDESC_RT(desc), gs = szl > 3 ? 3 : szl;
-        ei(e, enc_addr(17, 2, 16));               /* x17 = host ptr */
+        ei(e, enc_addr(17, 2, 1));               /* x17 = host ptr */
         if (is_st) {
             ei(e, enc_ldr(3, 16, 28, (unsigned)OFF_V(vd)));
             ei(e, enc_ldst0(gs, 0, 16, 17));
@@ -630,8 +621,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
     u8 *done = b_fwd(e);
 
     /* ---- slow path ---- */
-    fwd_here(e, slow1);
-    fwd_here(e, slow2);
+    fwd_here(e, miss);
     slow_store_dirty(be);                         /* dirty bits kept: above */
     unsigned hoff;
     if (o->op == IRO_ST) {
@@ -691,7 +681,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
         if (phi > hi) hi = phi;
     }
 
-    materialize_flags(be);                        /* the probe needs NZCV */
+    materialize_flags(be);                        /* the slow path can call C */
     int ha = ra_use(be, o->a);
     for (int t = 0; t < k; t++) {
         const IROp *p = &ir->ops[i + t];
@@ -710,13 +700,12 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
         }
     }
 
-    u8 *slow1 = NULL, *slow2 = NULL;
     /* span-checked probe: compare the run's last byte's page against the
      * tag stored for va0's page — any crossing of the span mismatches */
     enc_addsub_imm(e, 0, 16, 1, (u64)(hi - lo - 1));
     ei(e, enc_ubfm(1, 16, 16, 12, 63));           /* lsr x16, x16, #12 */
-    probe_data(e, need, &slow1, &slow2);
-    ei(e, enc_addr(17, 2, 16));                   /* x17 = host ptr va0 */
+    u8 *miss = probe_data(e, need);
+    ei(e, enc_addr(17, 2, 1));                   /* x17 = host ptr va0 */
 
     for (int t = 0; t < k; t++) {
         const IROp *p = &ir->ops[i + t];
@@ -736,8 +725,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
     u8 *done = b_fwd(e);
 
     /* ---- bail: the helpers, in program order ---- */
-    fwd_here(e, slow1);
-    fwd_here(e, slow2);
+    fwd_here(e, miss);
     slow_store_dirty(be);
     ei(e, enc_str(3, 1, 27, FUSE_VA_SLOT));
     for (int t = 0; t < k; t++) {
@@ -1662,15 +1650,15 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
     int ha = ra_use(be, o->a);
     ei(e, enc_mov(1, 1, (unsigned)ha));           /* x1 = va */
 
-    u8 *slow1 = NULL, *slow2 = NULL, *slow3 = NULL;
+    u8 *slow1 = NULL, *miss;
     {
         if (sz > 1) {                             /* alignment gate */
             ei(e, enc_andi64(16, 1, 0, szl - 1)); /* and x16, x1, #sz-1 */
             slow1 = cbnz_fwd(e, 1, 16);
         }
         ei(e, enc_ubfm(1, 16, 1, 12, 63));        /* page (aligned: no cross) */
-        probe_data(e, need, &slow2, &slow3);
-        ei(e, enc_addr(17, 2, 16));               /* x17 = host ptr */
+        miss = probe_data(e, need);
+        ei(e, enc_addr(17, 2, 1));               /* x17 = host ptr */
     }
 
     icount_add(be, 1);                            /* retires from here */
@@ -1786,8 +1774,7 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
 
     /* ---- slow path: re-run the insn in the interpreter ---- */
     fwd_here(e, slow1);
-    fwd_here(e, slow2);
-    fwd_here(e, slow3);
+    fwd_here(e, miss);
     slow_store_dirty(be);
     ei(e, enc_mov(1, 0, 28));                     /* jit_exec1(c, pc, insn) */
     emit_imm64(e, 1, o->imm2pc);

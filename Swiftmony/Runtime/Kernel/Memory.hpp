@@ -93,8 +93,10 @@ struct AddressSpace {
             if (ptr) {
                 auto &entry = fast[(addr >> 12) % fast.size()];
                 auto host = reinterpret_cast<uintptr_t>(ptr);
-                entry =
-                    slot.file || (host & 7) ? FastPage{} : FastPage{addr >> 12, host | (slot.protection & 3)};
+                u64 tag = ~(base >> 12), bias = host - base;
+                entry = slot.file || (host & 7) ? FastPage{}
+                                                : FastPage{slot.protection & Read ? tag : 0, bias,
+                                                           slot.protection & Write ? tag : 0, bias};
             }
         } else if (slot.file)
             ptr = slot.offset < slot.file->length ? slot.file->bytes.data() + slot.offset : nullptr;

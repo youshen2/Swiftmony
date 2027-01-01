@@ -10,7 +10,9 @@
 #define A64_DTLB_ENTRIES 1024
 #define JIT_MAX_BLOCK_INSNS 48
 
-typedef struct FastPage { u64 page, pte; } FastPage;
+/* Each pair holds a complemented page number and the host address bias.
+ * A zero tag always misses, even for a guest access to page zero. */
+typedef struct FastPage { u64 read_tag, read_bias, write_tag, write_bias; } FastPage;
 /* A guest can only branch to an entry published after an execute check.
  * A page table is stable in memory, its ticket changes on reuse. */
 typedef struct CodePage {

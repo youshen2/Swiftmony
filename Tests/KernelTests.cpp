@@ -123,6 +123,22 @@ static void chainedPages(const char *firmware) {
         assert(p.cpu.icount == before + 32 * 6 + 1 && p.get<u64>(address) == 528);
         assert(p.cpu.pc == pc + pageSize + sizeof second);
     }
+    // Run the same hot blocks after mprotect. The load must still succeed
+    // while the store faults. An empty cache slot must never match page zero.
+    assert(p.vm->protect(Guest::buffer, Guest::buffer + pageSize, Read));
+    for (u64 address : {Guest::buffer, u64(0)}) {
+        p.cpu.pc = pc;
+        p.cpu.x[0] = 1;
+        p.cpu.x[4] = address;
+        p.exception = 0;
+        try {
+            p.runSlice();
+            assert(false);
+        } catch (const std::runtime_error &) {
+            assert(p.exception == EC_DABORT_LOWER + 1 && p.faultAddress == address);
+            assert(p.cpu.pc == (address ? pc + pageSize : pc));
+        }
+    }
 }
 
 static void scheduling(const char *firmware) {
