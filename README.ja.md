@@ -12,6 +12,12 @@
 
 Swiftmony は [Droidmony](https://github.com/NarYuki/Droidmony) を iOS に移植する実験的なプロジェクトです。マシン全体を仮想化せずに、HarmonyOS ファームウェア内の ARM64 プログラムを端末上で実行します。初期設定ガイドやシステム画面は HarmonyOS 自身が描画します。
 
+<p align="center">
+  <a href="docs/screenshots/setup.png"><img src="docs/screenshots/setup.png" width="31%" alt="HarmonyOS 7 の初期設定"></a>
+  <a href="docs/screenshots/desktop.png"><img src="docs/screenshots/desktop.png" width="31%" alt="HarmonyOS のホーム画面"></a>
+  <a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="31%" alt="HarmonyOS の設定"></a>
+</p>
+
 ## 主な機能
 
 - **コンテナ管理**。ファームウェアをダウンロードするか、手元の ZIP ファイルを読み込めます。コンテナごとに `/data` を暗号化して保存し、鍵は iOS のキーチェーンで管理します。

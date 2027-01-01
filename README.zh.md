@@ -12,6 +12,12 @@
 
 Swiftmony 是 [Droidmony](https://github.com/NarYuki/Droidmony) 的实验性 iOS 移植。它直接加载鸿蒙固件中的 ARM64 用户态程序，无需运行整机虚拟机。容器管理和操作界面使用原生 SwiftUI 控件，首次设置向导和系统画面由鸿蒙自身绘制。
 
+<p align="center">
+  <a href="docs/screenshots/setup.png"><img src="docs/screenshots/setup.png" width="31%" alt="鸿蒙 7 首次设置向导"></a>
+  <a href="docs/screenshots/desktop.png"><img src="docs/screenshots/desktop.png" width="31%" alt="鸿蒙桌面"></a>
+  <a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="31%" alt="鸿蒙设置"></a>
+</p>
+
 ## 主要功能
 
 - **管理多个容器**。支持在线下载固件或导入本地 ZIP。每个容器独立保存加密的 `/data` 存档，密钥存放在 iOS 钥匙串中。

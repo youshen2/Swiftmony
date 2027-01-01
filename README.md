@@ -12,6 +12,12 @@
 
 Swiftmony is an experimental iOS port of [Droidmony](https://github.com/NarYuki/Droidmony). It runs the ARM64 programs from HarmonyOS firmware locally, without a full-system virtual machine. The setup guide and system UI come from HarmonyOS itself.
 
+<p align="center">
+  <a href="docs/screenshots/setup.png"><img src="docs/screenshots/setup.png" width="31%" alt="HarmonyOS 7 setup"></a>
+  <a href="docs/screenshots/desktop.png"><img src="docs/screenshots/desktop.png" width="31%" alt="HarmonyOS home screen"></a>
+  <a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="31%" alt="HarmonyOS Settings"></a>
+</p>
+
 ## What it does
 
 - **Manage containers.** Download a firmware package or import a local ZIP. Each container keeps its own encrypted `/data` archive and stores its key in the iOS Keychain.
