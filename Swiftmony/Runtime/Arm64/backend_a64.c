@@ -5,7 +5,8 @@
 /* AArch64 code generator (same-ISA host). Conventions in generated code:
  *   x27 = JitEnv*, x28 = CPU*        (callee-saved, survive helper calls)
  *   x16/x17                          emitter scratch (IP0/IP1)
- *   x19-x26, x9-x15                  allocatable pool (guest values)
+ *   x25 = limit, x26 = icount        scheduler state for the current chain
+ *   x19-x24, x9-x15                  allocatable pool (guest values)
  *
  * Guest NZCV maps 1:1 onto host NZCV: S-ops emit native ADDS/SUBS/ANDS and
  * consumers use native B.cond/CSEL/CCMP. Because MRS reads NZCV without
@@ -21,7 +22,8 @@
 #include <string.h>
 enum { FL_MEM, FL_HOST };
 
-static const u8 pool[] = { 19, 20, 21, 22, 23, 24, 25, 26,
+enum { REG_LIMIT = 25, REG_COUNT = 26 };
+static const u8 pool[] = { 19, 20, 21, 22, 23, 24,
                            9, 10, 11, 12, 13, 14, 15 };
 #define POOL_N ((int)sizeof pool)
 #define HREG_N 32
@@ -269,7 +271,7 @@ static void invalidate_all(BE *be) {
  * path stores every dirty mapped vreg before its call (dirty bits kept: the
  * fast path never ran those stores) and reloads the caller-saved-mapped ones
  * after, so both paths converge on the same allocator state. The
- * callee-saved half (x19-x26) stays resident. */
+ * callee-saved registers (x19-x24) stay resident. */
 static int is_caller_saved(int h) { return h >= 9 && h <= 15; }
 
 /* V-register cache counterparts (defined after the q-load/store encoders). */
@@ -358,14 +360,17 @@ static void set_flags_state(BE *be, const IRBlock *ir, int i) {
 
 /* ---- exits ---- */
 
+/* Keep the count in a callee-saved register across chained blocks. A helper
+ * can observe the architectural counter or retire an instruction itself. */
+static void call_helper(Emit *e) {
+    ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
+    ei(e, enc_blr(16));
+    ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
+}
+
 static void icount_add(BE *be, u32 n) {
-    if (!n) return;
-    Emit *e = be->e;
-    ei(e, enc_ldr(3, 16, 28, (unsigned)OFF_ICOUNT));
-    ei(e, 0x91000000u | ((n & 0xfff) << 10) | (16 << 5) | 16);   /* add imm */
-    if (n > 0xfff)
-        ei(e, 0x91400000u | (((n >> 12) & 0xfff) << 10) | (16 << 5) | 16);
-    ei(e, enc_str(3, 16, 28, (unsigned)OFF_ICOUNT));
+    if (n)
+        ei(be->e, 0x91000000u | (n << 10) | (REG_COUNT << 5) | REG_COUNT);
 }
 
 static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
@@ -394,7 +399,7 @@ static void exit_plain(BE *be, u32 icnt) {
 static void emit_chain(Emit *e);
 
 void be_emit_thunks(Emit *e, JitEnv *env) {
-    /* The allocator pool includes callee-saved x19-x26; the thunk must save
+    /* Generated code uses callee-saved x19-x28; the thunk must save
      * every register generated code can touch (x86 pushes its whole pool
      * the same way). */
     env->enter = (u32 (*)(JitEnv *, const u8 *))(uintptr_t)e->rx;
@@ -407,11 +412,14 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     ei(e, enc_ldstp64(0, 0, 27, 28, 31, 80));
     ei(e, enc_mov(1, 27, 0));                     /* mov x27, x0            */
     ei(e, enc_ldr(3, 28, 0, (unsigned)offsetof(JitEnv, c)));
+    ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
+    ei(e, enc_ldr(3, REG_LIMIT, 27, (unsigned)offsetof(JitEnv, limit)));
     ei(e, enc_br(1));                             /* br x1                  */
 
     env->chain_rx = e->rx;
     emit_chain(e);
     env->epilogue_rx = e->rx;
+    ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
     ei(e, enc_ldstp64(1, 0, 19, 20, 31, 16));
     ei(e, enc_ldstp64(1, 0, 21, 22, 31, 32));
     ei(e, enc_ldstp64(1, 0, 23, 24, 31, 48));
@@ -635,7 +643,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
                                 : (unsigned)offsetof(JitEnv, helper_stv);
     }
     ei(e, enc_ldr(3, 16, 27, hoff));
-    ei(e, enc_blr(16));
+    call_helper(e);
     u8 *ok = cbz_fwd(e, 0, 0);                    /* cbz w0, ok (no fault) */
     exit_plain(be, o->icnt);                      /* all dirty state stored */
     fwd_here(e, ok);
@@ -754,7 +762,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
         ei(e, enc_ldr(3, 16, 27,
                       is_st ? (unsigned)offsetof(JitEnv, helper_st)
                             : (unsigned)offsetof(JitEnv, helper_ld)));
-        ei(e, enc_blr(16));
+        call_helper(e);
         u8 *okk = cbz_fwd(e, 0, 0);
         exit_plain(be, p->icnt);
         fwd_here(e, okk);
@@ -964,7 +972,7 @@ static void vop_slowpath2(BE *be, const IROp *o, u8 *slow, u8 *slow2, int res) {
     ei(e, enc_movz(0, 2, (u32)o->imm & 0xffff, 0));
     ei(e, enc_movk(0, 2, ((u32)o->imm >> 16) & 0xffff, 1));
     ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, helper_exec1)));
-    ei(e, enc_blr(16));
+    call_helper(e);
     u8 *ok = cbz_fwd(e, 0, 0);
     exit_plain(be, o->icnt);
     fwd_here(e, ok);
@@ -1515,9 +1523,8 @@ static void emit_vop(BE *be, const IROp *o) {
             /* VC_F1's FSQRT is self-counted (ir.h): the x86 backend has to
              * NaN-gate it, so the frontend keeps it out of ninsns for every
              * host. This backend replays the guest fsqrt natively and needs
-             * no gate, but it still owes the inline count. x16 is the only
-             * register icount_add touches and nothing below has claimed it
-             * yet. VC_F1 is the sole self-counted class reaching `default`;
+             * no gate, but it still owes the inline count.
+             * VC_F1 is the sole self-counted class reaching this point;
              * the rest have their own cases above, which count there. */
             if (vop_self_counted(vclass, insn)) icount_add(be, 1);
             /* Renumber-and-replay. Vector sources -> v0 (Rn), v1 (Rm);
@@ -1680,7 +1687,7 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
         ei(e, enc_addr(17, 2, 16));               /* x17 = host ptr */
     }
 
-    icount_add(be, 1);                            /* retires from here (x16) */
+    icount_add(be, 1);                            /* retires from here */
 
     switch (kind) {
         case AT_LDX:
@@ -1801,7 +1808,7 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
     ei(e, enc_movz(0, 2, (u32)o->imm & 0xffff, 0));
     ei(e, enc_movk(0, 2, ((u32)o->imm >> 16) & 0xffff, 1));
     ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, helper_exec1)));
-    ei(e, enc_blr(16));
+    call_helper(e);
     u8 *ok = cbz_fwd(e, 0, 0);
     exit_plain(be, o->icnt);
     fwd_here(e, ok);
@@ -1832,9 +1839,7 @@ int be_emit_block(Emit *e, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
     be.fl = FL_MEM;
     /* Cap every chain, including tight backwards branches, at this thread's
      * quantum. Restore the PC on the exit path because direct jumps skip it. */
-    ei(e, enc_ldr(3, 16, 28, (unsigned)OFF_ICOUNT));
-    ei(e, enc_ldr(3, 17, 27, (unsigned)offsetof(JitEnv, limit)));
-    ei(e, enc_cmp(16, 17));
+    ei(e, enc_cmp(REG_COUNT, REG_LIMIT));
     u8 *cold = bcond_fwd(e, 2);  /* b.hs */
 
     for (int i = 0; i < ir->n && !e->overflow; )
@@ -1858,7 +1863,7 @@ static void emit_call1(BE *be, const IROp *o) {
     ei(e, enc_movz(0, 2, o->aux & 0xffff, 0));    /* w2 = insn */
     ei(e, enc_movk(0, 2, o->aux >> 16, 1));
     ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, helper_exec1)));
-    ei(e, enc_blr(16));
+    call_helper(e);
     u8 *cont = cbz_fwd(e, 0, 0);                  /* cbz w0, cont */
     exit_plain(be, o->icnt);
     fwd_here(e, cont);

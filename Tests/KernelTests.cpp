@@ -85,7 +85,9 @@ static void executableImages(const char *firmware) {
             p.cpu.pc = pc;
             p.cpu.x[8] = 124; // sched_yield
             p.cpu.x[9] = 0;
+            auto before = p.cpu.icount;
             p.runSlice();
+            assert(p.cpu.icount == before + 2);
             assert(p.cpu.x[9] == value && p.cpu.pc == pc + sizeof code);
         }
         if (g.kernel.nativeBlocks.enabled())
