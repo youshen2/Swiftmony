@@ -270,6 +270,35 @@ static void binderWaits(const char *firmware) {
     assert(!thread.sleeping && p.wait == Process::Wait::None && (s64)p.cpu.x[0] == -9);
 }
 
+static void syscallFilters(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    p.noNewPrivileges = true;
+    struct Op {
+        u16 op;
+        u8 yes, no;
+        u32 value;
+    };
+    auto install = [&](std::initializer_list<Op> code) {
+        u64 header[] = {code.size(), Guest::buffer + 16};
+        p.put(Guest::buffer, header, sizeof header);
+        p.put(header[1], code.begin(), code.size() * sizeof(Op));
+        assert(Guest::call(p, 277, 1, 0, Guest::buffer) == 0);
+    };
+    // getpid is fixed. Other decisions depend on argument zero.
+    install({{0x20, 0, 0, 0}, {0x15, 0, 1, 172}, {6, 0, 0, 0x50009},
+             {0x20, 0, 0, 16}, {0x15, 0, 1, 7}, {6, 0, 0, 0x50016}, {6, 0, 0, 0x7fff0000}});
+    assert(Guest::call(p, 172) == -9 && Guest::call(p, 172, 7) == -9);
+    assert(Guest::call(p, 173) == p.group->parent);
+    assert(Guest::call(p, 173, 7) == -22);
+    // A new child filter checks the PC. Keep the parent's dynamic rule too.
+    install({{0x20, 0, 0, 8}, {0x15, 0, 1, 0x5000}, {6, 0, 0, 0x5000d}, {6, 0, 0, 0x7fff0000}});
+    assert(Guest::call(p, 173) == p.group->parent);
+    assert(Guest::call(p, 173, 7) == -22);
+    p.cpu.pc = 0x5000;
+    assert(Guest::call(p, 173) == -13);
+}
+
 static void scheduling(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -364,6 +393,7 @@ int main(int argc, char **argv) {
     executableImages(argv[1]);
     chainedPages(argv[1]);
     binderWaits(argv[1]);
+    syscallFilters(argv[1]);
     scheduling(argv[1]);
     threadQoS(argv[1]);
     keyringIds(argv[1]);

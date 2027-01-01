@@ -1,4 +1,5 @@
 #include "Process.hpp"
+#include <optional>
 
 // The classic BPF program belongs to the guest task. It never runs on the host kernel.
 namespace {
@@ -21,6 +22,9 @@ struct SyscallFilter {
     std::vector<Instruction> code;
     std::shared_ptr<const SyscallFilter> parent;
     size_t length = 0;
+    // Each immutable filter chain belongs to one cooperative guest kernel.
+    // Its syscall number and AArch64 architecture are fixed for a cache slot.
+    mutable std::array<std::optional<u32>, 512> decisions{};
 
     bool valid() const {
         if (code.empty() || (code.back().op & 7) != 6)
@@ -75,16 +79,18 @@ struct SyscallFilter {
         return true;
     }
 
-    u32 evaluate(const Arguments &args) const {
+    u32 evaluate(const Arguments &args, bool &fixed) const {
         u32 a = 0, x = 0, m[16]{};
         for (size_t pc = 0; pc < code.size(); ++pc) {
             auto [op, t, f, k] = code[pc];
             u32 v = op & 8 ? x : k;
             switch (op & 7) {
             case 0:
-                if (op == 0x20)
+                if (op == 0x20) {
+                    if (k >= offsetof(Arguments, pc))
+                        fixed = false;
                     memcpy(&a, reinterpret_cast<const u8 *>(&args) + k, 4);
-                else
+                } else
                     a = op == 0x80 ? sizeof args : op == 0x60 ? m[k] : k;
                 break;
             case 1:
@@ -158,6 +164,26 @@ struct SyscallFilter {
         }
         return killGroup;
     }
+
+    u32 decide(const CPU &cpu) const {
+        u32 nr = (u32)cpu.x[8];
+        if (nr < decisions.size() && decisions[nr])
+            return *decisions[nr];
+        Arguments args{nr, aarch64, cpu.pc};
+        memcpy(args.values, cpu.x, sizeof args.values);
+        bool fixed = true;
+        u32 result = allow;
+        for (auto *f = this; f; f = f->parent.get()) {
+            auto r = f->evaluate(args, fixed);
+            if (int32_t(r & 0xffff0000) < int32_t(result & 0xffff0000))
+                result = r;
+        }
+        // A PC or argument read anywhere on this path makes it dynamic.
+        // Only the decision is cached. Its effects run on every invocation.
+        if (fixed && nr < decisions.size())
+            decisions[nr] = result;
+        return result;
+    }
 };
 
 s64 Process::configureFilter(u64 operation, u64 flags, u64 arg) {
@@ -214,19 +240,12 @@ s64 Process::configureFilter(u64 operation, u64 flags, u64 arg) {
 }
 
 s64 Process::filteredCall() {
-    Arguments args{(u32)cpu.x[8], aarch64, cpu.pc};
-    memcpy(args.values, cpu.x, sizeof args.values);
-    u32 result = allow;
-    for (auto *f = filter.get(); f; f = f->parent.get()) {
-        auto r = f->evaluate(args);
-        if (int32_t(r & 0xffff0000) < int32_t(result & 0xffff0000))
-            result = r;
-    }
+    u32 result = filter->decide(cpu);
     if (result == allow)
         return syscall();
     auto action = result & 0xffff0000;
     if (action == logCall) {
-        log("[seccomp] " + program + " syscall " + std::to_string(args.number) + "\n");
+        log("[seccomp] " + program + " syscall " + std::to_string((u32)cpu.x[8]) + "\n");
         return syscall();
     }
     if (action == fail)
@@ -238,7 +257,7 @@ s64 Process::filteredCall() {
         kernel->signal(tid, 31, true);
         return -38;
     }
-    log("[seccomp] " + program + " syscall " + std::to_string(args.number) + " SIGSYS\n");
+    log("[seccomp] " + program + " syscall " + std::to_string((u32)cpu.x[8]) + " SIGSYS\n");
     terminate(31, action != killTask);
     return 0;
 }
