@@ -50,4 +50,24 @@ void displayTests(const char *firmware) {
     assert(rgba[0] == 0x12 && rgba[1] == 0x34 && rgba[2] == 0x56 && rgba[3] == 255);
     CFRelease(snapshot);
     CGDataProviderRelease(saved);
+
+    // The same straight-alpha surface blends against black when first,
+    // and against the preceding layer when used as an overlay.
+    constexpr int w = SMDevice::mode.width, h = SMDevice::mode.height, stride = w * 4 + 16;
+    auto pixels = std::make_shared<Storage>(stride * h);
+    u8 sample[] = {255, 75, 16, 128};
+    memcpy(pixels->bytes.data() + stride, sample, sizeof sample);
+    auto file = std::make_shared<Descriptor>(File{"/tmp/frame", S_IFREG | 0600, stride * h, {}}, 0, pixels);
+    layer.image = {g.p.addFile(file), w, stride, h, stride * h, 12};
+    layer.destination = layer.source = {0, 0, w, h};
+    layer.blend = 2;
+    assert(screen.present(g.p, frame));
+    auto row = screen.front->data() + w * 4;
+    assert(row[0] == 128 && row[1] == 38 && row[2] == 8 && row[3] == 255);
+    frame.count = 2;
+    frame.layers[1] = layer;
+    layer.image.fd = -1;
+    layer.destination = {0, 1, 1, 1};
+    layer.solidColor = 0xffff0000;
+    assert(screen.present(g.p, frame) && screen.front->at(w * 4 + 2) == 135);
 }

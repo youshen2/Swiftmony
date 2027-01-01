@@ -101,6 +101,29 @@ void SMDevice::update(const Kernel &kernel) {
 namespace {
 using panel::Color;
 int bound(s64 n, int max) { return (int)std::clamp<s64>(n, 0, max); }
+
+// The first layer blends against opaque black. The row loops also support
+// guest buffers whose stride includes padding after the last pixel.
+void copyRow(u8 *dest, const u8 *source, int width, bool straightAlpha) {
+    if (straightAlpha) {
+        for (int x = 0; x < width; ++x) {
+            auto pixel = source + 4 * x;
+            for (int c = 0; c < 3; ++c) {
+                // Exact rounded division by 255 for an 8-bit channel product.
+                u16 v = pixel[c] * pixel[3] + 128;
+                dest[4 * x + c] = (v + (v >> 8)) >> 8;
+            }
+            dest[4 * x + 3] = 255;
+        }
+    } else {
+        for (int x = 0; x < width; ++x) {
+            u32 rgba;
+            memcpy(&rgba, source + 4 * x, 4);
+            rgba |= 0xff000000u;
+            memcpy(dest + 4 * x, &rgba, 4);
+        }
+    }
+}
 } // namespace
 
 void SMDevice::bootEvent(const std::string &line) {
@@ -167,20 +190,14 @@ bool SMDevice::present(Process &p, const panel::Frame &frame) {
             if (!file || !file->bytes || src.width <= 0 || src.height <= 0 ||
                 !source.attach(layer.image, file->bytes->bytes.data(), file->bytes->length))
                 return false;
-            // RenderService commonly supplies one opaque, precomposed RGBA layer.
+            // RenderService usually supplies a single full-screen layer.
             if ((format == 11 || format == 12) && !layer.transform && layer.alpha == 255 &&
-                layer.blend <= 1 && !src.x && !src.y && !dst.x && !dst.y && width == w && height == h &&
+                (!initialized || layer.blend <= 1 || format == 11) &&
+                !src.x && !src.y && !dst.x && !dst.y && width == w && height == h &&
                 src.width == w && src.height == h && dst.width == w && dst.height == h) {
-                for (int y = 0; y < h; ++y) {
-                    auto line = source.data + size_t(y) * stride;
-                    auto dest = back.data() + y * w * 4;
-                    for (int x = 0; x < w; ++x) {
-                        u32 rgba;
-                        memcpy(&rgba, line + 4 * x, 4);
-                        rgba |= 0xff000000u;
-                        memcpy(dest + 4 * x, &rgba, 4);
-                    }
-                }
+                bool straightAlpha = format == 12 && layer.blend > 1 && layer.blend != 3;
+                for (int y = 0; y < h; ++y)
+                    copyRow(back.data() + y * w * 4, source.data + size_t(y) * stride, w, straightAlpha);
                 initialized = true;
                 continue;
             }
