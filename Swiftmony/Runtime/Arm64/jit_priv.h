@@ -67,13 +67,10 @@ int be_vop_ok(unsigned vclass, u32 insn);
 #define MDESC_SIGN(d)  (((d) >> 7) & 1)          /* sign-extend (loads) */
 #define MDESC_IS64(d)  (((d) >> 8) & 1)          /* result width */
 #define MDESC_VSZL(d)  (((d) >> 9) & 7)          /* vector byte-log: 0..4 = 1..16B */
-#define MDESC_TMP(d)   (((d) >> 12) & 1)         /* loads: RT field is an IR temp
-                                                  * index; commit to tmp_spill[RT]
-                                                  * (LDP's all-or-nothing halves) */
 #define MDESC_MAKE(rt, szlog, sign, is64) \
     ((u32)((rt) | ((szlog) << 5) | ((sign) << 7) | ((is64) << 8)))
 #define MDESC_MAKEV(rt, vszlog) ((u32)((rt) | ((vszlog) << 9)))
-#define MDESC_TMPBIT   (1u << 12)
-/* First half of an integer X-register pair. For STP the low five bits
- * identify Rt2, for LDP the two destinations are tmp_spill[0..1]. */
-#define MDESC_PAIRBIT  (1u << 13)
+/* Integer pairs use the vector size field and the next two bits for
+ * LDP's second destination. STP carries its second source in RT. */
+#define MDESC_RT2(d)   (((d) >> 9) & 31)
+#define MDESC_PAIRBIT  (1u << 14)

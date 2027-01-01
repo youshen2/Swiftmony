@@ -165,8 +165,8 @@ static void chainedPages(const char *firmware) {
     u32 pair[] = {0xeb1f03ff, 0xa9401423, 0xa9001443, 0xf100003f, 0xd4000001};
     // adds x3,x9,#0 / b.eq done / add x3,x3,#2 / tbz x9,#1,done / subs x3,x3,#1 / done: svc
     u32 guards[] = {0xb1000123, 0x54000080, 0x91000863, 0x36080049, 0xf1000463, 0xd4000001};
-    // ldrsh x3,[x9,#2] / ldrsb w9,[x9] / ldrsw x10,[x10] / svc
-    u32 extend[] = {0x79800523, 0x39c00129, 0xb980014a, 0xd4000001};
+    // ldp w4,w5,[x9] / ldpsw x6,x7,[x9] / ldrsh x3,[x9,#2] / ldrsb w9,[x9] / ldrsw x10,[x10] / svc
+    u32 extend[] = {0x29401524, 0x69401d26, 0x79800523, 0x39c00129, 0xb980014a, 0xd4000001};
     File::Bytes bytes(pageSize * 2);
     memcpy(bytes.data() + 192, extend, sizeof extend);
     memcpy(bytes.data() + 128, guards, sizeof guards);
@@ -206,11 +206,13 @@ static void chainedPages(const char *firmware) {
     // same signed extensions on a cache hit and a cross-page helper call.
     for (int i = 0; i < 9; ++i) {
         u64 address = Guest::buffer + (i == 8 ? pageSize - 1 : 0);
-        u32 data = 0x80010080;
+        u64 data = 0xf00d000180010080;
         p.put(address, &data, sizeof data);
         p.cpu.pc = pc + 192;
         p.cpu.x[9] = p.cpu.x[10] = address;
         p.runSlice();
+        assert(p.cpu.x[4] == 0x80010080 && p.cpu.x[5] == 0xf00d0001);
+        assert(p.cpu.x[6] == 0xffffffff80010080 && p.cpu.x[7] == 0xfffffffff00d0001);
         assert(p.cpu.x[3] == 0xffffffffffff8001 && p.cpu.x[9] == 0xffffff80);
         assert(p.cpu.x[10] == 0xffffffff80010080);
     }

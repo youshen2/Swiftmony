@@ -155,15 +155,22 @@ static void put_stv(IRBlock *ir, u8 base, s64 off, unsigned rt, unsigned vszl,
 static void put_wb(IRBlock *ir, unsigned rn, s64 imm) {   /* base += imm */
     ir_put(ir, IRO_ADDI, 1, (u8)rn, (u8)rn, 0, 0, (u64)imm, 0);
 }
-/* Load into IR temp k (dst = VREG_TMP0+k, home = env->tmp_spill[k]): LDP's
- * halves, committed to the guest registers only after both succeed. */
-static void put_ld_tmp(IRBlock *ir, u8 base, s64 off, unsigned k,
-                       unsigned szlog, int sign, int is64, u64 pc) {
-    IROp *o = ir_put(ir, IRO_LD, (u8)is64, (u8)(VREG_TMP0 + k), base, 0,
-                     (u8)szlog, (u64)off,
-                     MDESC_MAKE(k, szlog, sign, is64) | MDESC_TMPBIT);
-    if (!k && szlog == 3) o->aux |= MDESC_PAIRBIT;
-    o->imm2pc = pc;
+/* One checked span and one slow helper commit both destinations. Preserve
+ * the old base only when a destination can overwrite it (including for
+ * writeback). This lets adjacent pairs share a single translation. */
+static void put_ldp(IRBlock *ir, unsigned rn, s64 imm, unsigned rt, unsigned rt2,
+                    unsigned szl, int sign, int post, int wb, u64 pc) {
+    u8 base = rsp(rn);
+    if (rn != 31 && (rn == rt || rn == rt2)) {
+        ir_put(ir, IRO_MOV, 1, VREG_TMP2, base, 0, 0, 0, 0);
+        base = VREG_TMP2;
+    }
+    s64 off = post ? 0 : imm;
+    int wide = sign || szl == 3;
+    put_ld(ir, base, off, rt, szl, sign, wide, pc);
+    ir->ops[ir->n - 1].aux |= MDESC_PAIRBIT | (rt2 << 9);
+    put_ld(ir, base, off + (1u << szl), rt2, szl, sign, wide, pc);
+    if (wb) ir_put(ir, IRO_ADDI, 1, rsp(rn), base, 0, 0, (u64)imm, 0);
 }
 /* Pre/post-indexed load: the interpreter computes the writeback value from
  * the OLD base and applies it AFTER the register write (base wins when
@@ -796,27 +803,12 @@ static int fe_ldst_extra(IRBlock *ir, u32 insn, u64 pc) {
             if (mode == 1 || mode == 3) put_wb(ir, rn, imm);
             return 1;
         }
-        unsigned szl = (opc == 2) ? 3 : 2, esz = 1u << szl;
+        unsigned szl = (opc == 2) ? 3 : 2;
         int sign = (opc == 1);                     /* LDPSW */
         s64 imm = (s64)((u64)((s32)(insn << 10) >> 25) << szl);
         if (opc == 3 || (sign && (!L || mode == 0))) return 0;
-        if (L) {                                   /* all-or-nothing commit */
-            int wb = (mode == 1 || mode == 3);
-            s64 a0 = (mode == 1) ? 0 : imm;
-            if (wb) {                              /* old base survives in TMP2 */
-                if (a0) ir_put(ir, IRO_ADDI, 1, VREG_TMP2, rsp(rn), 0, 0, (u64)a0, 0);
-                else    ir_put(ir, IRO_MOV,  1, VREG_TMP2, rsp(rn), 0, 0, 0, 0);
-                put_ld_tmp(ir, VREG_TMP2, 0,        0, szl, sign, 1, pc);
-                put_ld_tmp(ir, VREG_TMP2, (s64)esz, 1, szl, sign, 1, pc);
-            } else {
-                put_ld_tmp(ir, rsp(rn), a0,             0, szl, sign, 1, pc);
-                put_ld_tmp(ir, rsp(rn), a0 + (s64)esz,  1, szl, sign, 1, pc);
-            }
-            u8 w = (u8)(sign || opc == 2);
-            if (rt  != 31) ir_put(ir, IRO_MOV, w, (u8)rt,  VREG_TMP0, 0, 0, 0, 0);
-            if (rt2 != 31) ir_put(ir, IRO_MOV, w, (u8)rt2, VREG_TMP1, 0, 0, 0, 0);
-            if (wb) ir_put(ir, IRO_ADDI, 1, rsp(rn), VREG_TMP2, 0, 0,
-                           (mode == 1) ? (u64)imm : 0, 0);
+        if (L) {
+            put_ldp(ir, rn, imm, rt, rt2, szl, sign, mode == 1, mode == 1 || mode == 3, pc);
         } else {
             if (mode != 0) return 0;               /* offset STP: PD covers */
             put_stp(ir, rsp(rn), imm, rt, rt2, szl, pc);
@@ -1438,25 +1430,12 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             break;
         }
 
-        /* Integer LDP: both register writes land only after BOTH reads
-         * succeed (predecode.c L_LDP64 is all-or-nothing), so read into IR
-         * temps and commit with MOVs. The address is computed once into TMP2
-         * up front, which also resolves the rd==rn / rm==rn hazards. */
         case PD_LDP64: case PD_LDP64PRE: case PD_LDP64POST:
         case PD_LDP32: case PD_LDP32PRE: case PD_LDP32POST: {
             int is64 = (e->op == PD_LDP64 || e->op == PD_LDP64PRE || e->op == PD_LDP64POST);
             int post = (e->op == PD_LDP64POST || e->op == PD_LDP32POST);
             int wb = post || e->op == PD_LDP64PRE || e->op == PD_LDP32PRE;
-            unsigned szl = is64 ? 3 : 2, esz = is64 ? 8 : 4;
-            s64 a0 = post ? 0 : (s64)e->imm;
-            if (a0) ir_put(ir, IRO_ADDI, 1, VREG_TMP2, rsp(e->rn), 0, 0, (u64)a0, 0);
-            else    ir_put(ir, IRO_MOV,  1, VREG_TMP2, rsp(e->rn), 0, 0, 0, 0);
-            put_ld_tmp(ir, VREG_TMP2, 0,        0, szl, 0, is64, pc);
-            put_ld_tmp(ir, VREG_TMP2, (s64)esz, 1, szl, 0, is64, pc);
-            if (e->rd != 31) ir_put(ir, IRO_MOV, (u8)is64, e->rd, VREG_TMP0, 0, 0, 0, 0);
-            if (e->rm != 31) ir_put(ir, IRO_MOV, (u8)is64, e->rm, VREG_TMP1, 0, 0, 0, 0);
-            if (wb) ir_put(ir, IRO_ADDI, 1, rsp(e->rn), VREG_TMP2, 0, 0,
-                           post ? e->imm : 0, 0);
+            put_ldp(ir, e->rn, (s64)e->imm, e->rd, e->rm, is64 ? 3 : 2, 0, post, wb, pc);
             break;
         }
 
@@ -1716,7 +1695,7 @@ int jit_mem_run_len(const IRBlock *ir, int i) {
         lo = nlo;
         hi = nhi;
     }
-    // A register or span limit must never split a single 16-byte access.
+    // A register or span limit must never split an integer pair.
     if (ir->ops[i + k - 1].aux & MDESC_PAIRBIT) --k;
     return k;
 }

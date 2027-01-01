@@ -757,9 +757,16 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
         u64 d = (u64)((s64)p->imm - lo);
         unsigned szl = p->cc;
         unsigned addr = 17;
-        if ((p->aux & MDESC_PAIRBIT) && d % 8 == 0 && d <= 63 * 8) {
+        if ((p->aux & MDESC_PAIRBIT) && !(d & ((1u << szl) - 1)) && (d >> szl) <= 63) {
             const int *regs = is_st ? hb : hd;
-            ei(e, enc_ldstp64(!is_st, 0, regs[t], regs[t + 1], addr, (int)d));
+            unsigned a = regs[t] < 0 ? 31 : regs[t], b = regs[t + 1] < 0 ? 31 : regs[t + 1];
+            if (!is_st && a == b) a = 16;  /* last destination wins */
+            if (szl == 3) {
+                ei(e, enc_ldstp64(!is_st, 0, a, b, addr, (int)d));
+            } else {
+                u32 op = MDESC_SIGN(p->aux) ? 0x69400000u : 0x29400000u;  /* LDPSW / LDP W */
+                ei(e, op | ((u32)(d >> 2) << 15) | (b << 10) | (addr << 5) | a);
+            }
             ++t;
             continue;
         }
