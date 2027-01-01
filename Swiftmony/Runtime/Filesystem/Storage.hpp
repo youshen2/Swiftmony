@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 constexpr uint64_t pageSize = 4096, lastAddress = 1ull << 48;
 constexpr uint64_t down(uint64_t n) { return n & ~(pageSize - 1); }
@@ -21,6 +22,7 @@ class PageData {
     uint8_t *mapping = nullptr;
     size_t capacity = 0;
     bool disk;
+    mutable std::function<void()> writer;
     void release();
     void fill(size_t offset, size_t count) const;
 
@@ -28,7 +30,18 @@ class PageData {
     explicit PageData(bool useDisk) : disk(useDisk) {}
     PageData(const PageData &) = delete;
     ~PageData() { release(); }
+    // Producers and consumers share the guest execution thread. Drain
+    // before exposing a pointer or moving the allocation.
+    void finishWrite() const {
+        if (writer)
+            std::exchange(writer, {})();
+    }
+    void deferWrite(std::function<void()> write) {
+        finishWrite();
+        writer = std::move(write);
+    }
     const uint8_t *data(size_t offset = 0, size_t count = SIZE_MAX) const {
+        finishWrite();
         if (source)
             fill(offset, count);
         return (mapping ? mapping : small.data()) + offset;

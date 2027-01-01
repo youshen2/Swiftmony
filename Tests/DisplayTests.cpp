@@ -56,12 +56,17 @@ void displayTests(const char *firmware) {
     constexpr int w = SMDevice::mode.width, h = SMDevice::mode.height, stride = w * 4 + 16;
     auto pixels = std::make_shared<Storage>(stride * h);
     u8 sample[] = {255, 75, 16, 128};
-    memcpy(pixels->bytes.data() + stride, sample, sizeof sample);
+    auto dest = pixels->bytes.data() + stride;
+    int copies = 0;
+    pixels->bytes.deferWrite([&] {
+        memcpy(dest, sample, sizeof sample);
+        ++copies;
+    });
     auto file = std::make_shared<Descriptor>(File{"/tmp/frame", S_IFREG | 0600, stride * h, {}}, 0, pixels);
     layer.image = {g.p.addFile(file), w, stride, h, stride * h, 12};
     layer.destination = layer.source = {0, 0, w, h};
     layer.blend = 2;
-    assert(screen.present(g.p, frame));
+    assert(!copies && screen.present(g.p, frame) && copies == 1);
     auto row = screen.front->data() + w * 4;
     assert(row[0] == 128 && row[1] == 38 && row[2] == 8 && row[3] == 255);
     frame.count = 2;
@@ -69,5 +74,5 @@ void displayTests(const char *firmware) {
     layer.image.fd = -1;
     layer.destination = {0, 1, 1, 1};
     layer.solidColor = 0xffff0000;
-    assert(screen.present(g.p, frame) && screen.front->at(w * 4 + 2) == 135);
+    assert(screen.present(g.p, frame) && screen.front->at(w * 4 + 2) == 135 && copies == 1);
 }

@@ -91,6 +91,7 @@ void Storage::watch(const std::shared_ptr<Invalidate> &mapping) {
 }
 
 bool PageData::resize(size_t oldSize, size_t newSize) {
+    finishWrite();
     if (oldSize == newSize)
         return true;
     if (!newSize) {

@@ -78,6 +78,9 @@ static void mappedResize(const char *firmware) {
     auto &p = g.p;
     auto fd = Guest::call(p, 279, g.text("shared"), 0);
     assert(fd >= 0 && Guest::call(p, 46, fd, pageSize) == 0);
+    auto &storage = *p.table->get(fd)->bytes;
+    storage.bytes.deferWrite([dest = storage.bytes.data()] { dest[0] = 19; });
+    assert(storage.resize(2 * pageSize) && storage.bytes.data()[0] == 19);
     // Two aliases compete for the same translation slot. A child also holds
     // the shared page when the parent moves its backing allocation.
     constexpr u64 a = 0x20000, b = a + A64_DTLB_ENTRIES * pageSize;

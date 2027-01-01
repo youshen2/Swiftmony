@@ -130,6 +130,12 @@ struct Context {
     EGLContext native = EGL_NO_CONTEXT;
     GLuint pack = 0;
     size_t packSize = 0;
+    std::weak_ptr<Storage> pendingFrame;
+    void finishFrame() {
+        if (auto storage = pendingFrame.lock())
+            storage->bytes.finishWrite();
+    }
+    bool readPack(u8 *dest, Image image, int w, int h);
     bool create(Context *shared) {
         static MetalDisplay gpu;
         if (!gpu.config)
@@ -168,6 +174,9 @@ struct Context {
     std::map<GLuint, GLsync> syncs;
     GLenum error = 0;
     ~Context() {
+#if defined(SWIFTMONY_ANGLE)
+        finishFrame();
+#endif
         if (!activate()) {
 #if defined(SWIFTMONY_ANGLE)
             if (native)
@@ -239,14 +248,6 @@ GLint integer(GLenum key) {
     glGetIntegerv(key, &value);
     return value;
 }
-u8 *imageData(Process &p, const Image &image, bool writing, panel::Pixels &pixels) {
-    auto fd = p.table->get(image.fd);
-    if (!fd || !fd->bytes || !fd->bytes->available ||
-        !pixels.attach(image, fd->bytes->bytes.data(), fd->bytes->length) ||
-        (writing && (!pixels.pixelBytes || !fd->writable() || (fd->bytes->seals & 24))))
-        return nullptr;
-    return fd->bytes->bytes.data();
-}
 
 // Window buffers can have a padded stride. Keep row alignment local to the transfer.
 struct PixelState {
@@ -271,11 +272,52 @@ struct PixelState {
     }
     ~PixelState() { set(pbo, alignment, stride, rows, pixels); }
 };
+void copyPixels(u8 *dest, Image image, int w, int h, const panel::Color *pixels) {
+    int stride = panel::pixelSize(image.format);
+    for (int y = 0; y < h; ++y) {
+        auto row = dest + size_t(y) * image.stride;
+        auto src = pixels + size_t(h - y - 1) * w;
+        if (image.format == 11 || image.format == 12)
+            memcpy(row, src, w * 4);
+        else
+            for (int x = 0; x < w; ++x)
+                panel::encodePixel(row + x * stride, image.format, src[x]);
+    }
+}
+
+#if defined(SWIFTMONY_ANGLE)
+bool Context::readPack(u8 *dest, Image image, int w, int h) {
+    auto previous = eglGetCurrentContext();
+    if (!activate())
+        return false;
+    auto binding = GLuint(integer(GL_PIXEL_PACK_BUFFER_BINDING));
+    if (binding != pack)
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, pack);
+    size_t bytes = size_t(w) * h * sizeof(panel::Color);
+    auto pixels = static_cast<const panel::Color *>(
+        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
+    bool success = false;
+    if (pixels) {
+        copyPixels(dest, image, w, h, pixels);
+        success = glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    }
+    if (binding != pack)
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, binding);
+    if (previous != native && !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, previous))
+        return false;
+    return success;
+}
+#endif
+
 bool Context::swap(Process &p, u64 surface, Image image) {
-    panel::Pixels output;
-    auto dest = imageData(p, image, true, output);
+    auto target = p.table->get(image.fd);
     auto it = surfaces.find(surface);
-    if (!dest || it == surfaces.end())
+    if (!target || !target->writable() || (target->bytes->seals & 24) || it == surfaces.end())
+        return false;
+    auto &storage = *target->bytes;
+    auto dest = storage.bytes.data();
+    panel::Pixels output;
+    if (!dest || !output.attach(image, dest, storage.length) || !output.pixelBytes)
         return false;
     auto &s = it->second;
     int w = std::min(s.width, image.width), h = std::min(s.height, image.height);
@@ -285,7 +327,7 @@ bool Context::swap(Process &p, u64 surface, Image image) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo);
     PixelState packing(true);
 #if defined(SWIFTMONY_ANGLE)
-    // Read the whole surface into one GPU buffer before copying the flipped rows.
+    finishFrame();
     if (!pack)
         glGenBuffers(1, &pack);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, pack);
@@ -296,29 +338,23 @@ bool Context::swap(Process &p, u64 surface, Image image) {
     }
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, old);
-    auto pixels = static_cast<const panel::Color *>(
-        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
-    if (!pixels)
+    // Let the guest queue its buffer while Metal finishes rendering. Mapped
+    // aliases may already hold a direct pointer, so always copy those now.
+    if (target->file.path == "memfd:display" && storage.mappings.empty()) {
+        glFlush();
+        pendingFrame = target->bytes;
+        storage.bytes.deferWrite([this, dest, image, w, h] {
+            pendingFrame.reset();
+            if (!readPack(dest, image, w, h))
+                reject();
+        });
+    } else if (!readPack(dest, image, w, h))
         return false;
 #else
     std::vector<panel::Color> buffer(size_t(w) * h);
-    auto pixels = buffer.data();
-    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buffer.data());
     glBindFramebuffer(GL_READ_FRAMEBUFFER, old);
-#endif
-    int stride = output.pixelBytes;
-    for (int y = 0; y < h; ++y) {
-        auto row = dest + size_t(y) * image.stride;
-        auto src = pixels + size_t(h - y - 1) * w;
-        if (image.format == 11 || image.format == 12)
-            memcpy(row, src, w * 4);
-        else
-            for (int x = 0; x < w; ++x)
-                panel::encodePixel(row + x * stride, image.format, src[x]);
-    }
-#if defined(SWIFTMONY_ANGLE)
-    if (!glUnmapBuffer(GL_PIXEL_PACK_BUFFER))
-        return false;
+    copyPixels(dest, image, w, h, buffer.data());
 #endif
     ++images->frame;
     dirtyImages = !images->textures.empty();
