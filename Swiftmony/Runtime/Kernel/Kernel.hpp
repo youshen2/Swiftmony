@@ -52,6 +52,7 @@ struct Group {
     int dumpable = 1;
     u64 cpuTime = 0, childrenTime = 0;
     u64 maxRSS = 0, childrenRSS = 0;
+    int processRing = 0;
     std::array<ResourceLimit, 16> limits{};
     int nextTimer = 0;
     std::map<int, GuestTimer> timers;
@@ -100,7 +101,7 @@ struct Kernel {
     u32 verifiedFiles = 0;
     bool parameters = false;
     bool streaming = false;
-    int nextId = 2;
+    int nextId = 2, nextRing = 1;
     unsigned nextNamespace = 2, nextMount = 1;
     u64 instructions = 0, revision = 1;
     std::array<u64, Processor::count> busyTime{};

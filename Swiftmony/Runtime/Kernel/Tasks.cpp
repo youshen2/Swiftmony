@@ -44,6 +44,7 @@ s64 Process::cloneTask() {
         child->signalStack = {};
     child->robustList = 0;
     child->qosLevel = -1;
+    child->threadRing = 0;
     if (resetPolicy) {
         if (priority)
             child->policy = child->priority = 0;
@@ -74,6 +75,7 @@ s64 Process::cloneTask() {
         child->group = std::make_shared<Group>(*group);
         child->group->cpuTime = child->group->childrenTime = 0;
         child->group->maxRSS = child->group->childrenRSS = 0;
+        child->group->processRing = 0;
         child->group->timers.clear();
         child->group->timerSignals.clear();
         child->group->nextTimer = 0;

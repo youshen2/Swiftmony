@@ -44,6 +44,7 @@ struct Process : Machine {
     int uid = 0, gid = 0, nice = 0;
     int policy = 0, priority = 0;
     bool resetPolicy = false;
+    int threadRing = 0, sessionRing = 0;
     s64 schedulingCall();
     int qosLevel = -1, beforeQoS = 0;
     s64 qosCall(u32 command, u64 address);

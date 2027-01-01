@@ -35,6 +35,20 @@ s64 Process::identityCall() {
         }
         return 0;
     }
+    case 219: {
+        // KEYCTL_GET_KEYRING_ID. Only guest identifiers are allocated.
+        if (x[0] != 0)
+            return -95;
+        int id = (int)x[1];
+        if (id > 0)
+            return id == sessionRing || id == threadRing || id == group->processRing ? id : -126;
+        if (id < -3 || !id)
+            return -126;
+        auto &ring = id == -1 ? threadRing : id == -2 ? group->processRing : sessionRing;
+        if (!ring && x[2])
+            ring = kernel->nextRing++;
+        return ring ? ring : -126;
+    }
     case 143:
     case 149:
         return change(gid, (int)x[1]);

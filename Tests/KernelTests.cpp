@@ -80,11 +80,30 @@ static void threadQoS(const char *firmware) {
     assert(qos(2) == 0 && Guest::call(p, 141, 0, thread) == 16 && p.nice == 0);
 }
 
+static void keyringIds(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto ring = [](Process &task, int id, bool create = false) {
+        return Guest::call(task, 219, 0, id, create);
+    };
+    assert(ring(p, -1) == -126);
+    int local = (int)ring(p, -1, true);
+    int process = (int)ring(p, -2, true);
+    int session = (int)ring(p, -3, true);
+    assert(local > 0 && local != process && process != session);
+    auto &thread = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x10900));
+    assert(ring(thread, -2) == process && ring(thread, local) == -126);
+    auto &child = *g.kernel.tasks.at((int)Guest::call(p, 220, 17));
+    assert(ring(child, -3) == session && ring(child, -2) == -126);
+    assert(ring(child, -2, true) != process);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2)
         return 2;
     resources(argv[1]);
     scheduling(argv[1]);
     threadQoS(argv[1]);
+    keyringIds(argv[1]);
     std::cout << "Guest kernel tests passed\n";
 }

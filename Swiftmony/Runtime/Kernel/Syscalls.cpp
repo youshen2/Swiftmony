@@ -1045,6 +1045,7 @@ s64 Process::syscall() {
     case 158:
     case 159:
     case 167:
+    case 219:
         return identityCall();
     case 283: {
         // Guest threads switch on the same host thread. All other execution
@@ -1311,6 +1312,7 @@ s64 Process::processCall() {
         if (action.handler != 1)
             action = {};
     clearTid = 0;
+    threadRing = group->processRing = 0;
     signalStack = {};
     graphicsContext = 0;
     group->graphics.reset();
