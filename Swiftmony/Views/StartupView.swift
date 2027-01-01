@@ -15,6 +15,11 @@ struct StartupView: View {
     @State private var showBlankDisplay = false
     @State private var showKeyboard = false
     @State private var confirmStop = false
+    @State private var fullScreen = false
+
+    private var immersive: Bool {
+        fullScreen && task != nil && state.hasContent && !state.saving && !state.restoring
+    }
 
     var body: some View {
         Group {
@@ -23,6 +28,10 @@ struct StartupView: View {
             } else if let frame, let machine, task != nil, state.hasContent || showBlankDisplay {
                 GuestDisplay(frame: frame, device: machine)
                     .background(.black)
+                    .defersSystemGestures(on: immersive ? [.horizontal, .bottom] : [])
+                    .overlay(alignment: .trailing) {
+                        if immersive { controls }
+                    }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         if showKeyboard { GuestKeyboard(device: machine) }
                     }
@@ -32,10 +41,14 @@ struct StartupView: View {
         }
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
+        .statusBarHidden(immersive)
+        .persistentSystemOverlays(immersive ? .hidden : .automatic)
+        .toolbar(immersive ? .hidden : .automatic, for: .navigationBar, .bottomBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if frame != nil && task != nil {
                     if state.hasContent {
+                        Button("全屏", systemImage: "arrow.up.left.and.arrow.down.right") { fullScreen = true }
                         Button("运行状态", systemImage: "gauge.with.dots.needle.50percent") { showStatus = true }
                     } else if showBlankDisplay {
                         Button("运行状态", systemImage: "gauge.with.dots.needle.50percent") { showBlankDisplay = false }
@@ -53,11 +66,7 @@ struct StartupView: View {
                     Button("主屏幕", systemImage: "house") { machine?.key(172) }
                         .disabled(frame == nil)
                     Spacer()
-                    Button(showKeyboard ? "收起键盘" : "键盘",
-                           systemImage: showKeyboard ? "keyboard.chevron.compact.down" : "keyboard") {
-                        showKeyboard.toggle()
-                    }
-                    .disabled(!state.hasContent)
+                    keyboardButton.disabled(!state.hasContent)
                     Spacer()
                     Button("电源键", systemImage: "power") { machine?.key(116) }
                     Spacer()
@@ -95,6 +104,37 @@ struct StartupView: View {
                 try? await Task.sleep(for: .milliseconds(watching ? 33 : 250))
             }
         }
+    }
+
+    private var keyboardButton: some View {
+        Button(showKeyboard ? "收起键盘" : "键盘",
+               systemImage: showKeyboard ? "keyboard.chevron.compact.down" : "keyboard") {
+            showKeyboard.toggle()
+        }
+    }
+
+    private var controls: some View {
+        Menu {
+            Button("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left") { fullScreen = false }
+            keyboardButton
+            Button("运行状态", systemImage: "gauge.with.dots.needle.50percent") { showStatus = true }
+            Divider()
+            Button("返回", systemImage: "chevron.backward") { machine?.key(158) }
+            Button("主屏幕", systemImage: "house") { machine?.key(172) }
+            Button("提高音量", systemImage: "speaker.plus") { machine?.key(115) }
+            Button("降低音量", systemImage: "speaker.minus") { machine?.key(114) }
+            Button("电源键", systemImage: "power") { machine?.key(116) }
+            Button("停止", systemImage: "stop.fill", role: .destructive) { confirmStop = true }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(.black.opacity(0.55), in: Circle())
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("设备控制")
     }
 
     private var status: some View {
@@ -209,6 +249,7 @@ struct StartupView: View {
         frame = nil
         showBlankDisplay = false
         showKeyboard = false
+        fullScreen = false
         message = nil
         state = SMState()
         device.pause(phase != .active)
