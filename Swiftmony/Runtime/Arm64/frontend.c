@@ -470,12 +470,17 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
                 vclass = VC_VHEST; break;
             default: break;
         }
+    } else if ((insn & 0xBFE08400u) == 0x2E000000u) {
+        /* EXT: a 64-bit result can only start within the first eight bytes. */
+        if ((insn & (1u << 30)) || !(insn & (1u << 14)))
+            vclass = VC_EXT;
     } else if ((insn & 0x9F3E0C00u) == 0x0E300800u) {
         /* across-lanes reductions (21:17 = 11000) */
         unsigned U = (insn >> 29) & 1, Q = (insn >> 30) & 1;
         unsigned size = (insn >> 22) & 3;
         unsigned opc17 = (insn >> 12) & 0x1f;
-        if (((opc17 == 0x1b && !U) ||            /* ADDV */
+        if ((opc17 == 0x03 ||                    /* S/U ADDLV */
+             (opc17 == 0x1b && !U) ||            /* ADDV */
              opc17 == 0x0a || opc17 == 0x1a) &&  /* S/U MAXV / MINV */
             (size <= 1 || (size == 2 && Q)))
             vclass = VC_ACROSS;
@@ -1482,7 +1487,10 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             if (e->op == PD_GENERIC &&
                 fe_atomic(ir, insn, pc))
                 return FE_CONT;      /* inline atomic (not in ninsns) */
-            if (e->op == PD_GENERIC &&
+            /* The interpreter specializes a few common vector words at
+             * predecode time. They use the same native SIMD lowering. */
+            if ((e->op == PD_GENERIC || e->op == PD_ADD4S ||
+                 e->op == PD_ORR16B || e->op == PD_REV32) &&
                 fe_fpsimd(ir, insn, pc))
                 return FE_CONT;      /* inline vector/FP (counted inside) */
             if (e->op == PD_GENERIC &&

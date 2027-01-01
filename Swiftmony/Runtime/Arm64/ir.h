@@ -175,7 +175,8 @@ enum {
                              * S/UMINP(0x15) */
     VC_2MISC,               /* two-reg misc: CM*-#0, ABS/NEG, NOT, RBIT.v,
                              * CNT, CLZ/CLS, XTN(2), REV*, SHLL, S/UADDLP */
-    VC_ACROSS,              /* across lanes: ADDV, S/UMAXV, S/UMINV */
+    VC_ACROSS,              /* across lanes: ADDV, S/UADDLV, S/UMAXV, S/UMINV */
+    VC_EXT,                 /* EXT: extract bytes from a pair of vectors */
     VC_VF3S,                /* vector FP 3-same arith: FADD/FSUB/FMUL/FDIV/
                              * FABD/FADDP, and FMLA/FMLS where the backend can
                              * fuse (a64 native; x86 FMA3, else declined).

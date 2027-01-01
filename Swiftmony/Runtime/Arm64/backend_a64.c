@@ -821,7 +821,7 @@ int be_vop_ok(unsigned vclass, u32 insn) {
     switch (vclass) {
         case VC_BITW: case VC_ADDSUB: case VC_CM3: case VC_SHIFTI:
         case VC_MINMAX: case VC_MUL3: case VC_PAIRI: case VC_2MISC:
-        case VC_ACROSS: case VC_VF3S: case VC_VFCM:
+        case VC_ACROSS: case VC_EXT: case VC_VF3S: case VC_VFCM:
         case VC_MOVI: case VC_COPY: case VC_F1: case VC_F3:
         case VC_FMOVG:
         case VC_CVTIF: case VC_CVTFI: case VC_FCVT:
@@ -1556,7 +1556,7 @@ static void emit_vop(BE *be, const IROp *o) {
                           vclass == VC_CM3 || vclass == VC_MINMAX ||
                           vclass == VC_MUL3 || vclass == VC_PAIRI ||
                           vclass == VC_VFCM || vclass == VC_VHCM ||
-                          vclass == VC_S3S ||
+                          vclass == VC_S3S || vclass == VC_EXT ||
                           vclass == VC_FCSEL || vclass == VC_FCCMP ||
                           (vclass == VC_FCMP && !((insn >> 3) & 1)));
             int reads_rd = (vclass == VC_BITW && ((insn >> 29) & 1) &&
