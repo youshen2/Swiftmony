@@ -105,9 +105,11 @@ static void chainedPages(const char *firmware) {
     // Load and add in one code page, store and branch back from the next.
     u32 first[] = {0xf9400083, 0x8b000063, 0x140003fe};
     u32 second[] = {0xf9000083, 0xf1000400, 0x54ff7fc1, 0xd4000001};
+    u32 pair[] = {0xa9401423, 0xa9001443, 0xd4000001}; // ldp x3,x5,[x1]; stp x3,x5,[x2]
     File::Bytes bytes(pageSize * 2);
     memcpy(bytes.data(), first, sizeof first);
     memcpy(bytes.data() + pageSize, second, sizeof second);
+    memcpy(bytes.data() + 64, pair, sizeof pair);
     auto image = std::make_shared<Storage>(std::move(bytes), true);
     p.vm->install(pc, {pc + 2 * pageSize, Read | Execute, false, image, 0, "/system/test"});
     p.map(Guest::buffer + pageSize, pageSize, Read | Write);
@@ -122,6 +124,33 @@ static void chainedPages(const char *firmware) {
         p.runSlice();
         assert(p.cpu.icount == before + 32 * 6 + 1 && p.get<u64>(address) == 528);
         assert(p.cpu.pc == pc + pageSize + sizeof second);
+    }
+    // Warm both execution paths, then fault only the second half of a pair.
+    // The fault identifies the start of the access, and LDP commits neither register.
+    u64 words[] = {123, 456};
+    p.put(Guest::buffer, words, sizeof words);
+    for (int i = 0; i < 8; ++i) {
+        p.cpu.pc = pc + 64;
+        p.cpu.x[1] = Guest::buffer;
+        p.cpu.x[2] = Guest::buffer + 16;
+        p.runSlice();
+    }
+    assert(p.get<u64>(Guest::buffer + 24) == 456);
+    constexpr u64 edge = Guest::buffer + 2 * pageSize - 8;
+    for (int reg : {1, 2}) {
+        p.cpu.pc = pc + 64;
+        p.cpu.x[1] = Guest::buffer;
+        p.cpu.x[reg] = edge;
+        p.cpu.x[3] = p.cpu.x[5] = 99;
+        p.exception = 0;
+        try {
+            p.runSlice();
+            assert(false);
+        } catch (const std::runtime_error &) {
+            assert(p.exception == EC_DABORT_LOWER + 1 && p.faultAddress == edge);
+            if (reg == 1)
+                assert(p.cpu.x[3] == 99 && p.cpu.x[5] == 99);
+        }
     }
     // Run the same hot blocks after mprotect. The load must still succeed
     // while the store faults. An empty cache slot must never match page zero.

@@ -717,6 +717,12 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
         u64 d = (u64)((s64)p->imm - lo);
         unsigned szl = p->cc;
         unsigned addr = 17;
+        if ((p->aux & MDESC_PAIRBIT) && d % 8 == 0 && d <= 63 * 8) {
+            const int *regs = is_st ? hb : hd;
+            ei(e, enc_ldstp64(!is_st, 0, regs[t], regs[t + 1], addr, (int)d));
+            ++t;
+            continue;
+        }
         if (d) { enc_addsub_imm(e, 0, 16, 17, d); addr = 16; }
         if (is_st) {
             ei(e, enc_ldst0(szl, 0, (unsigned)hb[t], addr));
@@ -756,6 +762,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
         u8 *okk = cbz_fwd(e, 0, 0);
         exit_plain(be, p->icnt);
         fwd_here(e, okk);
+        if (p->aux & MDESC_PAIRBIT) ++t;
     }
     slow_reload_clobbered(be);
     if (!is_st)

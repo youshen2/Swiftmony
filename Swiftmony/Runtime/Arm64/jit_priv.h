@@ -63,3 +63,6 @@ int be_vop_ok(unsigned vclass, u32 insn);
     ((u32)((rt) | ((szlog) << 5) | ((sign) << 7) | ((is64) << 8)))
 #define MDESC_MAKEV(rt, vszlog) ((u32)((rt) | ((vszlog) << 9)))
 #define MDESC_TMPBIT   (1u << 12)
+/* First half of an integer X-register pair. For STP the low five bits
+ * identify Rt2, for LDP the two destinations are tmp_spill[0..1]. */
+#define MDESC_PAIRBIT  (1u << 13)

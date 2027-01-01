@@ -133,6 +133,12 @@ static void put_st(IRBlock *ir, u8 base, s64 off, u8 val, unsigned szlog,
                      MDESC_MAKE(0, szlog, 0, 0));
     o->imm2pc = pc;
 }
+static void put_stp(IRBlock *ir, u8 base, s64 off, unsigned rt, unsigned rt2,
+                    unsigned szlog, u64 pc) {
+    put_st(ir, base, off, rx(rt), szlog, pc);
+    if (szlog == 3) ir->ops[ir->n - 1].aux |= MDESC_PAIRBIT | rt2;
+    put_st(ir, base, off + (1 << szlog), rx(rt2), szlog, pc);
+}
 /* vszl = byte-count log2: 0=1B,1=2B,2=4B,3=8B(D),4=16B(Q). */
 static void put_ldv(IRBlock *ir, u8 base, s64 off, unsigned rt, unsigned vszl,
                     u64 pc) {
@@ -156,6 +162,7 @@ static void put_ld_tmp(IRBlock *ir, u8 base, s64 off, unsigned k,
     IROp *o = ir_put(ir, IRO_LD, (u8)is64, (u8)(VREG_TMP0 + k), base, 0,
                      (u8)szlog, (u64)off,
                      MDESC_MAKE(k, szlog, sign, is64) | MDESC_TMPBIT);
+    if (!k && szlog == 3) o->aux |= MDESC_PAIRBIT;
     o->imm2pc = pc;
 }
 /* Pre/post-indexed load: the interpreter computes the writeback value from
@@ -783,8 +790,7 @@ static int fe_ldst_extra(IRBlock *ir, u32 insn, u64 pc) {
                            (mode == 1) ? (u64)imm : 0, 0);
         } else {
             if (mode != 0) return 0;               /* offset STP: PD covers */
-            put_st(ir, rsp(rn), imm,            rx(rt),  szl, pc);
-            put_st(ir, rsp(rn), imm + (s64)esz, rx(rt2), szl, pc);
+            put_stp(ir, rsp(rn), imm, rt, rt2, szl, pc);
         }
         return 1;
     }
@@ -1387,16 +1393,14 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             put_ldv(ir, VREG_TMP0, 0, e->rd, (unsigned)__builtin_ctz(e->rm), pc);
             break;
 
-        /* integer STP (rm = Rt2, imm = scaled offset): two stores + writeback. */
+        /* integer STP (rm = Rt2, imm = scaled offset), with optional writeback. */
         case PD_STP64: case PD_STP64PRE: case PD_STP64POST:
         case PD_STP32: case PD_STP32PRE: case PD_STP32POST: {
             int is64 = (e->op == PD_STP64 || e->op == PD_STP64PRE || e->op == PD_STP64POST);
             int post = (e->op == PD_STP64POST || e->op == PD_STP32POST);
             int wb = post || e->op == PD_STP64PRE || e->op == PD_STP32PRE;
-            unsigned szl = is64 ? 3 : 2, esz = is64 ? 8 : 4;
             s64 a0 = post ? 0 : (s64)e->imm;
-            put_st(ir, rsp(e->rn), a0,            rx(e->rd), szl, pc);
-            put_st(ir, rsp(e->rn), a0 + (s64)esz, rx(e->rm), szl, pc);
+            put_stp(ir, rsp(e->rn), a0, e->rd, e->rm, is64 ? 3 : 2, pc);
             if (wb) put_wb(ir, e->rn, (s64)e->imm);
             break;
         }
@@ -1659,6 +1663,8 @@ int jit_mem_run_len(const IRBlock *ir, int i) {
         lo = nlo;
         hi = nhi;
     }
+    // A register or span limit must never split a single 16-byte access.
+    if (ir->ops[i + k - 1].aux & MDESC_PAIRBIT) --k;
     return k;
 }
 

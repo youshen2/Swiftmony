@@ -25,6 +25,15 @@ u32 jit_exec1(CPU *c, u64 pc, u32 insn) {
 
 u32 jit_ld(CPU *c, u64 va, u64 pc, u32 desc) {
     c->cur_insn_pc = pc;
+    if (desc & MDESC_PAIRBIT) {
+        V128 pair;
+        if (!mem_read128(c, va, &pair)) {
+            c->icount++;
+            return 1;
+        }
+        memcpy(c->m->native->tmp_spill, &pair, sizeof pair);
+        return 0;
+    }
     unsigned rt = MDESC_RT(desc), sz = 1u << MDESC_SZLOG(desc);
     u64 v;
     if (!mem_read(c, va, sz, &v)) {
@@ -46,11 +55,16 @@ u32 jit_ld(CPU *c, u64 va, u64 pc, u32 desc) {
 
 u32 jit_st(CPU *c, u64 va, u64 val, u64 pc, u32 desc) {
     c->cur_insn_pc = pc;
-    if (!mem_write(c, va, 1u << MDESC_SZLOG(desc), val)) {
-        c->icount++;
-        return 1;
-    }
-    return 0;
+    if (desc & MDESC_PAIRBIT) {
+        V128 pair;
+        pair.d[0] = val;
+        pair.d[1] = reg_x(c, MDESC_RT(desc));
+        if (mem_write128(c, va, &pair))
+            return 0;
+    } else if (mem_write(c, va, 1u << MDESC_SZLOG(desc), val))
+        return 0;
+    ++c->icount;
+    return 1;
 }
 
 u32 jit_ldv(CPU *c, u64 va, u64 pc, u32 desc) {
