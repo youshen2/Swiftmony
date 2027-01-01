@@ -186,7 +186,12 @@ u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
     if (r.file) {
         if (off >= r.file->length)
             return nullptr;
-        source = r.file->bytes.data() + off;
+        try {
+            source = r.file->bytes.data(off, pageSize);
+        } catch (const std::exception &) {
+            // A failed image read is a guest memory fault, including inside JIT helpers.
+            return nullptr;
+        }
     }
     if (r.shared || !(prot & Write)) {
         auto backing = r.file && r.file->available ? r.file.get() : nullptr;

@@ -960,7 +960,7 @@ s64 Process::filesCall() {
                 if (offset >= b.length)
                     return 0;
                 n = std::min<u64>(count, b.length - offset);
-                put(dest, b.bytes.data() + offset, n);
+                put(dest, b.bytes.data(offset, n), n);
             }
             if (n && !d.eventFile)
                 notify(d.file.path, d.file.mode, 1);
@@ -1466,7 +1466,8 @@ s64 Process::processCall() {
         if (!S_ISREG(file.mode) || !(file.mode & 0111))
             return -13;
         image = scratch->contents(file);
-        std::string_view header((const char *)image->bytes.data(), std::min<size_t>(image->length, 256));
+        auto count = std::min<size_t>(image->length, 256);
+        std::string_view header((const char *)image->bytes.data(0, count), count);
         if (header.starts_with("\177ELF"))
             break;
         if (!header.starts_with("#!"))

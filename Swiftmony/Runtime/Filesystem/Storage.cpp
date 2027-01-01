@@ -6,6 +6,7 @@
 
 namespace {
 constexpr size_t threshold = 128 * 1024;
+constexpr size_t chunkSize = 64 * 1024;
 
 uint8_t *fileMapping(size_t size, const uint8_t *initial, size_t length) {
     std::error_code ec;
@@ -53,6 +54,32 @@ void PageData::load(File::Bytes data) {
     }
     small = std::move(data);
     small.resize(size);
+}
+
+// Keep a stable base for the guest page cache, but only decompress the ranges
+// touched by an mmap or read. ftruncate supplies the zero padding at EOF.
+void PageData::load(const File &file) {
+    capacity = up(file.size);
+    mapping = fileMapping(capacity, nullptr, 0);
+    if (!mapping) {
+        load(file.read());
+        return;
+    }
+    source = std::make_unique<Source>();
+    source->read = file.readRange;
+    source->loaded.resize((capacity + chunkSize - 1) / chunkSize);
+}
+
+void PageData::fill(size_t offset, size_t count) const {
+    auto end = offset + std::min(count, capacity - offset);
+    for (size_t i = offset / chunkSize; i * chunkSize < end; ++i) {
+        if (source->loaded[i])
+            continue;
+        auto start = i * chunkSize;
+        auto bytes = source->read(start, chunkSize);
+        memcpy(mapping + start, bytes.data(), bytes.size());
+        source->loaded[i] = true;
+    }
 }
 
 bool PageData::resize(size_t oldSize, size_t newSize) {

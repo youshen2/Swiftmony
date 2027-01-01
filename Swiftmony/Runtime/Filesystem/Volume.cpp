@@ -22,6 +22,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 struct Image;
+constexpr u64 maxFileSize = 128u << 20;
 struct Node {
     u64 size;
     u32 mode;
@@ -556,7 +557,7 @@ struct Volume::Partition {
     }
 
     File::Bytes bytes(const Node &n, u64 offset = 0, u64 count = UINT64_MAX) {
-        if (n.size > (S_ISDIR(n.mode) ? 16u : 128u) * 1024 * 1024)
+        if (n.size > (S_ISDIR(n.mode) ? 16u << 20 : maxFileSize))
             throw std::system_error(EFBIG, std::generic_category());
         if (offset >= n.size || !count)
             return {};
@@ -705,7 +706,8 @@ std::optional<File> Volume::find(const std::string &path, bool follow) {
                 target.assign(b.begin(), b.end());
             } else if (todo.empty()) {
                 File file{current.path, n.mode, n.size, [part = current.part, n] { return part->bytes(n); }};
-                if (!current.part->j.im.ext && S_ISREG(n.mode) && n.size >= 128 * 1024)
+                if (!current.part->j.im.ext && S_ISREG(n.mode) && n.size >= 128 * 1024 &&
+                    n.size <= maxFileSize)
                     file.readRange = [part = current.part, n](u64 offset, u64 count) {
                         return part->bytes(n, offset, count);
                     };

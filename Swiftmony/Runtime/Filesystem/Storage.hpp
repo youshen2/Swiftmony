@@ -12,20 +12,33 @@ constexpr uint64_t up(uint64_t n) { return down(n + pageSize - 1); }
 // Large guest files use unlinked temporary mappings in the app's own directory.
 // The guest never supplies a host path or owns a host file descriptor.
 class PageData {
+    struct Source {
+        decltype(File::readRange) read;
+        std::vector<bool> loaded;
+    };
+    std::unique_ptr<Source> source;
     File::Bytes small;
     uint8_t *mapping = nullptr;
     size_t capacity = 0;
     bool disk;
     void release();
+    void fill(size_t offset, size_t count) const;
 
   public:
     explicit PageData(bool useDisk) : disk(useDisk) {}
     PageData(const PageData &) = delete;
     ~PageData() { release(); }
-    uint8_t *data() { return mapping ? mapping : small.data(); }
-    const uint8_t *data() const { return mapping ? mapping : small.data(); }
+    const uint8_t *data(size_t offset = 0, size_t count = SIZE_MAX) const {
+        if (source)
+            fill(offset, count);
+        return (mapping ? mapping : small.data()) + offset;
+    }
+    uint8_t *data(size_t offset = 0, size_t count = SIZE_MAX) {
+        return const_cast<uint8_t *>(static_cast<const PageData &>(*this).data(offset, count));
+    }
     bool resize(size_t oldSize, size_t newSize);
     void load(File::Bytes data);
+    void load(const File &file);
 };
 
 // An open inode, independent of directory entries and descriptors. A partial last page
@@ -41,12 +54,16 @@ struct Storage {
     File::Bytes verityDigest;
     std::string name;
     std::shared_ptr<size_t> available;
-    explicit Storage(File::Bytes data, bool disk = false) : bytes(disk), length(data.size()) {
-        if (disk) {
-            static std::atomic<uint64_t> sequence{1};
-            imagePage = sequence.fetch_add(up(length) / pageSize, std::memory_order_relaxed);
-        }
+    static uint64_t reservePages(uint64_t size) {
+        static std::atomic<uint64_t> sequence{1};
+        return sequence.fetch_add(up(size) / pageSize, std::memory_order_relaxed);
+    }
+    explicit Storage(File::Bytes data, bool disk = false)
+        : imagePage(disk ? reservePages(data.size()) : 0), bytes(disk), length(data.size()) {
         bytes.load(std::move(data));
+    }
+    explicit Storage(const File &file) : imagePage(reservePages(file.size)), bytes(true), length(file.size) {
+        bytes.load(file);
     }
     explicit Storage(std::shared_ptr<size_t> budget, bool disk = false)
         : bytes(disk), available(std::move(budget)) {}

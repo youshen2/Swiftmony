@@ -34,7 +34,7 @@ Loaded loadELF(Process &p, const std::string &path, u64 base) {
     const auto &bytes = storage->bytes;
     ELF elf{};
     if (storage->length >= sizeof elf)
-        memcpy(&elf, bytes.data(), sizeof elf);
+        memcpy(&elf, bytes.data(0, sizeof elf), sizeof elf);
     if (memcmp(elf.ident, "\177ELF\2\1", 6) || elf.machine != 183 || (elf.type != 2 && elf.type != 3) ||
         elf.phsize != sizeof(Segment) || elf.phoff > storage->length || !elf.phnum || elf.phnum > 1024 ||
         elf.phnum * sizeof(Segment) > storage->length - elf.phoff)
@@ -44,14 +44,16 @@ Loaded loadELF(Process &p, const std::string &path, u64 base) {
     Loaded info{base + elf.entry, 0, elf.phnum, {}};
     for (unsigned i = 0; i < elf.phnum; ++i) {
         Segment s;
-        memcpy(&s, bytes.data() + elf.phoff + i * sizeof s, sizeof s);
+        memcpy(&s, bytes.data(elf.phoff + i * sizeof s, sizeof s), sizeof s);
         if (s.type != 1 && s.type != 3)
             continue;
         if (s.offset > storage->length || s.fileSize > storage->length - s.offset)
             throw std::runtime_error("ELF 段被截断");
-        auto start = bytes.data() + s.offset;
         if (s.type == 3) {
-            if (!s.fileSize || s.fileSize > 4096 || start[s.fileSize - 1])
+            if (!s.fileSize || s.fileSize > 4096)
+                throw std::runtime_error("PT_INTERP 损坏");
+            auto start = bytes.data(s.offset, s.fileSize);
+            if (start[s.fileSize - 1])
                 throw std::runtime_error("PT_INTERP 损坏");
             info.interpreter = (const char *)start;
             continue;

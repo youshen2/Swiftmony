@@ -16,6 +16,19 @@ static void firmwareReads(const char *firmware) {
         assert(!memcmp(p.pointer(out, Read), full.data() + offset, count));
     }
     assert(Guest::call(p, 63, fd, out, 4) == 4 && p.get<u32>(out) == 0x464c457f);
+
+    // Fault in the end first, then read across a chunk boundary after closing the fd.
+    auto shared = Guest::call(p, 222, 0, file.size, Read, 1, fd, 0);
+    auto copy = Guest::call(p, 222, 0, file.size, Read | Write, 2, fd, 0);
+    assert(shared > 0 && copy > 0 && Guest::call(p, 57, fd) == 0);
+    assert(p.get<u8>(shared + file.size - 1) == full.back());
+    auto offset = std::min<u64>(64 * 1024, file.size - 4) - 4;
+    u64 word;
+    memcpy(&word, full.data() + offset, sizeof word);
+    assert(p.get<u64>(copy + offset) == word);
+    auto changed = ~word;
+    p.put(copy + offset, &changed, sizeof changed);
+    assert(p.get<u64>(shared + offset) == word && p.get<u64>(copy + offset) == changed);
 }
 
 static void hardLinks(const char *firmware) {

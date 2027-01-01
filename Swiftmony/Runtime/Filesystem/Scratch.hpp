@@ -140,7 +140,8 @@ struct Scratch {
             if (auto item = cached[f.path].lock())
                 return item;
         }
-        auto data = std::make_shared<Storage>(f.read(), immutable);
+        auto data = immutable && f.readRange ? std::make_shared<Storage>(f)
+                                             : std::make_shared<Storage>(f.read(), immutable);
         if (immutable)
             cached[f.path] = data;
         return data;
