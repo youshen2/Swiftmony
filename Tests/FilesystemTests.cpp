@@ -61,7 +61,23 @@ static void storageQuota(const char *firmware) {
     assert(Guest::call(p, 60, 0x80000700, dev, 501, out) == -1);
 }
 
+static void truncateFiles(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto path = g.text("/data/journal"), alias = g.text("/data/symlink", 64);
+    auto fd = Guest::call(p, 56, -100, path, 66, 0600);
+    assert(fd >= 0 && Guest::call(p, 64, fd, g.text("abcdef", 128), 6) == 6);
+    assert(Guest::call(p, 36, path, -100, alias) == 0);
+    assert(Guest::call(p, 45, alias, 2) == 0 && Guest::call(p, 62, fd, 0, 1) == 6);
+    assert(Guest::call(p, 46, fd, 5) == 0);
+    assert(Guest::call(p, 67, fd, Guest::buffer + 256, 6, 0) == 5);
+    assert(memcmp(p.pointer(Guest::buffer + 256, Read), "ab\0\0\0", 5) == 0);
+    assert(Guest::call(p, 45, path, -1) == -22);
+    assert(Guest::call(p, 45, g.text("/data", 128), 2) == -21);
+}
+
 void filesystemTests(const char *firmware) {
     hardLinks(firmware);
     storageQuota(firmware);
+    truncateFiles(firmware);
 }

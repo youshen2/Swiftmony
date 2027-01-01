@@ -163,19 +163,39 @@ s64 Process::filesCall() {
         }
         if (mode && start < end)
             memset(file.bytes.data() + start, 0, end - start);
+        if (handle->inode)
+            handle->inode->changed = handle->inode->modified = fileTime(*this);
         notify(handle->file.path, handle->file.mode, 2);
         return 0;
     }
-    if (nr == 46) {
-        if (!handle)
+    if (nr == 45 || nr == 46) {
+        if ((s64)x[1] < 0)
+            return -22;
+        if (nr == 45) {
+            auto file = openFile(resolve(-100, x[0], true));
+            if (S_ISDIR(file.mode))
+                return -21;
+            if (!S_ISREG(file.mode))
+                return -22;
+            auto node = scratch->inode(file.path);
+            if (!node || !node->data || !node->data->available)
+                return -30;
+            handle = std::make_shared<Descriptor>(std::move(file), 1, node->data);
+            handle->inode = node;
+        }
+        if (!handle || (handle->flags & 0x200000))
             return -9;
         if (!handle->writable())
             return -22;
         auto &storage = *handle->bytes;
+        if (!storage.verityDigest.empty())
+            return -1;
         if ((x[1] < storage.length && (storage.seals & 2)) || (x[1] > storage.length && (storage.seals & 4)))
             return -1;
         if (!storage.resize(x[1]))
             return -28;
+        if (handle->inode)
+            handle->inode->changed = handle->inode->modified = fileTime(*this);
         notify(handle->file.path, handle->file.mode, 2);
         return 0;
     }
@@ -413,8 +433,11 @@ s64 Process::filesCall() {
             }
             if (writable && !b->available)
                 return -30;
-            if (writable && (x[2] & 512))
+            if (writable && (x[2] & 512)) {
                 b->resize(0);
+                it->second->modified = it->second->changed = fileTime(*this);
+                notify(path, f.mode, 2);
+            }
             return open(std::move(f), (int)x[2], b);
         }
         if ((x[2] & 3) && !S_ISCHR(f.mode) &&
@@ -898,6 +921,7 @@ s64 Process::syscall() {
     case 37:
     case 38:
     case 276:
+    case 45:
     case 46:
     case 47:
     case 52:
