@@ -15,7 +15,6 @@ struct Process : Machine {
     SMLog output;
     SMProgress running;
     int status = 0;
-    bool exited = false;
     std::shared_ptr<DescriptorTable> table = std::make_shared<DescriptorTable>();
     std::shared_ptr<Storage> contents(Descriptor &file);
     s64 socketCall();
@@ -27,12 +26,17 @@ struct Process : Machine {
     s64 copyFile();
     int ready(const GuestHandle &handle);
     s64 transferSocket(const GuestHandle &handle);
+
+    // Keep the fields inspected on each scheduler pass together.
     Kernel *kernel = nullptr;
     std::shared_ptr<Group> group = std::make_shared<Group>();
-    u64 now() const { return kernel->now(); }
+    int pid = 1, tid = 1, vforkChild = 0;
+    bool exited = false, frozen = false;
+    u64 pending = 0, waitRevision = 0;
     enum class Wait { None, IO, Timer, Child, Futex, Signal, Binder };
     Wait wait = Wait::None;
     u64 deadline = 0, wakeTime = 0, wallDeadline = 0;
+    u64 now() const { return kernel->now(); }
     bool timeout() const { return deadline && now() >= deadline; }
     s64 suspend(Wait reason, u64 duration = 0) {
         if (!deadline && duration)
@@ -40,6 +44,7 @@ struct Process : Machine {
         wait = reason;
         return 0;
     }
+
     Credential credentials() const { return {pid, uid, gid}; }
     int uid = 0, gid = 0, nice = 0;
     int policy = 0, priority = 0;
@@ -64,7 +69,6 @@ struct Process : Machine {
     std::string readControl(const std::string &path);
     s64 writeControl(const std::string &path, std::string value);
     int removeGroup(const std::string &path);
-    bool frozen = false;
     u32 secureBits = 0, mask = 022;
     int parentDeath = 0;
     bool noNewPrivileges = false;
@@ -104,8 +108,7 @@ struct Process : Machine {
     }
     void copyNamespace();
     s64 mountCall();
-    int pid = 1, tid = 1, vforkChild = 0;
-    u64 clearTid = 0, waitRevision = 0, signalMask = 0, pending = 0;
+    u64 clearTid = 0, signalMask = 0;
     SignalQueue signals;
     SignalInfo takeSignal(int number);
     u64 blocked = 0, savedMask = 0;

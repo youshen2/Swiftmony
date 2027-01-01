@@ -5,6 +5,7 @@
 #include "../Filesystem/SystemData.hpp"
 #include "../../../Drivers/GraphicsABI.hpp"
 #include <chrono>
+#include <vector>
 
 Kernel::Kernel() {
     arc4random_buf(mainKey.data(), mainKey.size());
@@ -184,6 +185,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
     auto progress = root->running;
     auto output = root->output;
     tasks[1] = std::move(root);
+    std::vector<Process *> round;
     int code = 0;
     u64 nextStats = 0;
     u64 lastTick = clock_gettime_nsec_np(CLOCK_MONOTONIC), lastElapsed = elapsed, credit = 0;
@@ -206,11 +208,16 @@ void Kernel::run(std::unique_ptr<Process> root) {
         bool active = false, haveExit = false;
         u64 next = now() + 10000000;
         u64 wall = clock(0), nextWall = UINT64_MAX;
-        int lastId = tasks.rbegin()->first;
-        for (auto &[tid, ptr] : tasks) {
-            if (tid > lastId)
-                break;
+        // New threads join the next round. Reaping is the only operation
+        // that removes tasks, and happens after the whole round completes.
+        if (round.size() != tasks.size()) {
+            round.clear();
+            for (auto &[_, task] : tasks)
+                round.push_back(task.get());
+        }
+        for (auto *ptr : round) {
             auto &p = *ptr;
+            int tid = p.tid;
             if (p.exited) {
                 haveExit = true;
                 continue;
@@ -277,6 +284,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
             }
         }
         if (haveExit) {
+            round.clear();
             reap();
             if (!find(1))
                 break;
