@@ -105,7 +105,8 @@ static void chainedPages(const char *firmware) {
     // Load and add in one code page, store and branch back from the next.
     u32 first[] = {0xf9400083, 0x8b000063, 0x140003fe};
     u32 second[] = {0xf9000083, 0xf1000400, 0x54ff7fc1, 0xd4000001};
-    u32 pair[] = {0xa9401423, 0xa9001443, 0xd4000001}; // ldp x3,x5,[x1]; stp x3,x5,[x2]
+    // cmp xzr,xzr / ldp x3,x5,[x1] / stp x3,x5,[x2] / cmp x1,#0 / svc #0
+    u32 pair[] = {0xeb1f03ff, 0xa9401423, 0xa9001443, 0xf100003f, 0xd4000001};
     File::Bytes bytes(pageSize * 2);
     memcpy(bytes.data(), first, sizeof first);
     memcpy(bytes.data() + pageSize, second, sizeof second);
@@ -142,12 +143,14 @@ static void chainedPages(const char *firmware) {
         p.cpu.x[1] = Guest::buffer;
         p.cpu.x[reg] = edge;
         p.cpu.x[3] = p.cpu.x[5] = 99;
+        p.cpu.nzcv = 0;
         p.exception = 0;
         try {
             p.runSlice();
             assert(false);
         } catch (const std::runtime_error &) {
             assert(p.exception == EC_DABORT_LOWER + 1 && p.faultAddress == edge);
+            assert(p.cpu.nzcv == 0x60000000);
             if (reg == 1)
                 assert(p.cpu.x[3] == 99 && p.cpu.x[5] == 99);
         }

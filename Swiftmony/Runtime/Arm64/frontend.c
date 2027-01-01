@@ -1621,8 +1621,9 @@ static void mark_dead_flags(IRBlock *ir) {
     int flags_live = 1;
     for (int i = ir->n - 1; i >= 0; i--) {
         IROp *o = &ir->ops[i];
-        if (o->op == IRO_CALL1) {
-            flags_live = 1;                 /* helper may read/write NZCV */
+        if (o->op == IRO_CALL1 || o->op == IRO_ATOMIC || (o->op >= IRO_LD && o->op <= IRO_STV)) {
+            // A data abort exposes NZCV before any later overwrite in this block.
+            flags_live = 1;
             continue;
         }
         if (op_writes_flags(o)) {
