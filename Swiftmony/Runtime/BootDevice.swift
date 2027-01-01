@@ -25,6 +25,21 @@ nonisolated final class BootDevice: @unchecked Sendable {
         sm_device_contact(device, slot, Float(point.x), Float(point.y), down)
     }
 
+    func mouse(_ connected: Bool) { sm_device_mouse(device, connected) }
+
+    func mouseButton(_ index: Int, down: Bool) {
+        sm_device_key(device, UInt16(0x110 + index), down)
+    }
+
+    func mouseMotion(_ dx: CGFloat, _ dy: CGFloat) {
+        sm_device_motion(device, Int32(dx.rounded()), Int32(dy.rounded()))
+    }
+
+    func scroll(_ delta: CGPoint) {
+        // UIKit reports points. A conventional wheel step is about 10 points.
+        sm_device_scroll(device, Int32((-delta.x * 12).rounded()), Int32((delta.y * 12).rounded()))
+    }
+
     enum KeyboardSource { case screen, accessory }
     @MainActor private var keyboards: Set<KeyboardSource> = []
     @MainActor private var heldKeys: Set<UInt16> = []

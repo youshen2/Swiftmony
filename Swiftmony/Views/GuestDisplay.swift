@@ -51,12 +51,13 @@ private struct TouchSurface: UIViewRepresentable {
         let view = Surface()
         view.isMultipleTouchEnabled = true
         view.device = device
+        view.observePointer()
         return view
     }
 
     func updateUIView(_ view: Surface, context: Context) {
         if view.device !== device {
-            view.releaseTouches()
+            view.releaseInput()
             view.device = device
         }
         view.active = active
@@ -64,12 +65,15 @@ private struct TouchSurface: UIViewRepresentable {
 
     static func dismantleUIView(_ view: Surface, coordinator: ()) {
         view.active = false
-        view.releaseTouches()
+        view.releaseInput()
     }
 
     final class Surface: UIView, UIKeyInput {
         weak var device: BootDevice?
         private var slots: [UITouch: UInt8] = [:]
+        private var mouseConnected = false
+        private var pointer: CGPoint?
+        private var buttons = 0
 
         var active = false {
             didSet {
@@ -128,7 +132,7 @@ private struct TouchSurface: UIViewRepresentable {
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            for touch in touches {
+            for touch in touches where touch.type != .indirectPointer {
                 guard let slot = (0..<UInt8(SMMaxTouches)).first(where: { !slots.values.contains($0) })
                 else { break }
                 slots[touch] = slot
@@ -138,8 +142,13 @@ private struct TouchSurface: UIViewRepresentable {
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
             for touch in touches {
-                guard let slot = slots[touch] else { continue }
                 let point = touch.location(in: self)
+                if touch.type == .indirectPointer {
+                    movePointer(to: point)
+                    updateButtons(event?.buttonMask.rawValue ?? 1)
+                    continue
+                }
+                guard let slot = slots[touch] else { continue }
                 device?.touch(CGPoint(x: point.x / max(1, bounds.width), y: point.y / max(1, bounds.height)),
                               down: true, slot: slot)
             }
@@ -147,6 +156,7 @@ private struct TouchSurface: UIViewRepresentable {
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
             for touch in touches {
+                if touch.type == .indirectPointer { updateButtons(0) }
                 if let slot = slots.removeValue(forKey: touch) { device?.touch(.zero, down: false, slot: slot) }
             }
         }
@@ -155,7 +165,63 @@ private struct TouchSurface: UIViewRepresentable {
             touchesEnded(touches, with: event)
         }
 
-        func releaseTouches() {
+        func observePointer() {
+            let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered))
+            hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+            addGestureRecognizer(hover)
+            let wheel = UIPanGestureRecognizer(target: self, action: #selector(scrolled))
+            wheel.allowedTouchTypes = []
+            wheel.allowedScrollTypesMask = .all
+            addGestureRecognizer(wheel)
+            NotificationCenter.default.addObserver(self, selector: #selector(disconnectMouse),
+                                                   name: .GCMouseDidDisconnect, object: nil)
+        }
+
+        @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+            switch gesture.state {
+            case .began, .changed: movePointer(to: gesture.location(in: self))
+            default: pointer = nil
+            }
+        }
+
+        @objc private func scrolled(_ gesture: UIPanGestureRecognizer) {
+            connectMouse()
+            device?.scroll(gesture.translation(in: self))
+            gesture.setTranslation(.zero, in: self)
+        }
+
+        private func connectMouse() {
+            if !mouseConnected {
+                mouseConnected = true
+                device?.mouse(true)
+            }
+        }
+
+        private func movePointer(to position: CGPoint) {
+            connectMouse()
+            if let previous = pointer {
+                device?.mouseMotion(position.x - previous.x, position.y - previous.y)
+            }
+            pointer = position
+        }
+
+        private func updateButtons(_ mask: Int) {
+            for index in 0..<5 where (mask ^ buttons) & (1 << index) != 0 {
+                device?.mouseButton(index, down: mask & (1 << index) != 0)
+            }
+            buttons = mask
+        }
+
+        @objc private func disconnectMouse() {
+            guard mouseConnected else { return }
+            updateButtons(0)
+            pointer = nil
+            mouseConnected = false
+            device?.mouse(false)
+        }
+
+        func releaseInput() {
+            disconnectMouse()
             for slot in slots.values { device?.touch(.zero, down: false, slot: slot) }
             slots.removeAll()
         }
