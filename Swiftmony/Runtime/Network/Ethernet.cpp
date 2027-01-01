@@ -95,6 +95,56 @@ void addressOf(IfReq &r, Ethernet::IP ip) {
 }
 constexpr Ethernet::IP loopback{127, 0, 0, 1};
 } // namespace
+
+// netsys reads the same per-interface counters through a pinned map. This
+// descriptor only identifies a guest statistics view, as in Droidmony net.cc.
+s64 Process::interfaceStats() {
+    constexpr int lookup = 1, nextKey = 4, openMap = 7;
+    int command = (int)cpu.x[0];
+    u64 arg = cpu.x[1], size = cpu.x[2];
+    constexpr auto name = "anon_inode:iface_stats_map";
+    if (command == openMap) {
+        if (size < 16)
+            return -22;
+        auto path = resolve(-100, get<u64>(arg), true);
+        if (!path.starts_with("@bpf/") || !path.ends_with("/iface_stats_map"))
+            return -2;
+        File map{name, S_IFREG | 0400, 0, [] { return File::Bytes{}; }};
+        return table->add(std::make_shared<Descriptor>(std::move(map)), 0x80000);
+    }
+    if (command != lookup && command != nextKey)
+        return -38;
+    struct Query {
+        int fd, pad;
+        u64 key, result;
+    };
+    if (size < sizeof(Query))
+        return -22;
+    auto query = get<Query>(arg);
+    auto handle = table->get(query.fd);
+    if (!handle || handle->file.path != name)
+        return -9;
+    auto index = query.key ? get<u32>(query.key) : 0;
+    auto link = network ? nullptr : kernel->ethernet.get();
+    u32 last = link ? 2 : 1;
+    if (command == nextKey) {
+        if (index == last)
+            return -2;
+        u32 next = index < last ? index + 1 : 1;
+        put(query.result, &next, sizeof next);
+    } else {
+        if (!query.key)
+            return -14;
+        if (!index || index > last)
+            return -2;
+        std::array<u64, 4> counters{};
+        if (index == 2)
+            counters = {link->rx.packets, link->rx.bytes, link->tx.packets, link->tx.bytes};
+        put(query.result, counters.data(), sizeof counters);
+    }
+    return 0;
+}
+
 int InternetSocket::control(Process &p, Endpoint &s) {
     auto cmd = u32(p.cpu.x[1]);
     auto arg = p.cpu.x[2];

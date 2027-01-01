@@ -68,6 +68,7 @@ struct Scratch {
                           "/var/tmp",
                           "/sys",
                           "/sys/fs",
+                          "/sys/fs/bpf",
                           "/sys/kernel",
                           "/sys/class",
                           "/sys/devices",

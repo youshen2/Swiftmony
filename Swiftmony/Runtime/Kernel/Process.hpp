@@ -19,6 +19,7 @@ struct Process : Machine {
     std::shared_ptr<DescriptorTable> table = std::make_shared<DescriptorTable>();
     std::shared_ptr<Storage> contents(Descriptor &file);
     s64 socketCall();
+    s64 interfaceStats();
     s64 eventCall();
     s64 notificationCall();
     s64 copyFile();

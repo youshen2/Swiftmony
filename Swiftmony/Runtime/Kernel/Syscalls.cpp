@@ -1078,6 +1078,8 @@ s64 Process::syscall() {
     case 87:
     case 441:
         return eventCall();
+    case 280:
+        return interfaceStats();
     case 165:
         return -22;
     case 166:
@@ -1089,6 +1091,7 @@ s64 Process::syscall() {
             return -9;
         auto f = x[8] == 44 ? descriptor->file : openFile(resolve(-100, x[0], true));
         u64 magic = f.path.starts_with("/sys/fs/selinux") ? 0xf97cff8c
+                    : f.path.starts_with("@bpf")          ? 0xcafe4a11
                     : f.path.starts_with("/proc")         ? 0x9fa0
                     : f.path.starts_with("/sys")          ? 0x62656572
                     : scratch->nodes.contains(f.path)     ? 0x01021994

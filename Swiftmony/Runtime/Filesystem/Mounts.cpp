@@ -183,6 +183,9 @@ s64 Process::mountCall() {
         for (auto dir : {"@config", "@config/hmdfs", "@config/sharefs"})
             scratch->nodes.try_emplace(dir, Scratch::Entry{S_IFDIR | 0755, {}});
         mounts->mounts[dest] = {"@config", type, flags};
+    } else if (type == "bpf") {
+        scratch->nodes.try_emplace("@bpf", Scratch::Entry{S_IFDIR | 0755, {}});
+        mounts->mounts[dest] = {"@bpf", type, flags};
     } else if (type == "cgroup") {
         auto options = x[4] ? stringAt(x[4]) : std::string{};
         scratch->mountGroups(path, options);
