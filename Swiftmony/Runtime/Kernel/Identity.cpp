@@ -276,7 +276,7 @@ s64 Process::xattrCall() {
     int nr = (int)x[8];
     int op = (nr - 5) / 3, which = (nr - 5) % 3;
     auto handle = which == 2 ? table->get((int)x[0]) : nullptr;
-    if (which == 2 && !handle)
+    if (which == 2 && (!handle || (handle->flags & 0x200000)))
         return -9;
     auto path = handle ? handle->file.path : openFile(resolve(-100, x[0]), which == 0).path;
     auto inode = handle ? handle->inode : scratch->inode(path);

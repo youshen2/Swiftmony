@@ -108,10 +108,37 @@ static void accessChecks(const char *firmware) {
     assert(Guest::call(p, 48, root, file, 4) == -13);
 }
 
+static void pathResolution(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    const u64 how = Guest::buffer + 512;
+    auto dir = Guest::call(p, 56, -100, g.text("/data"), 0x204000);
+    assert(dir >= 0 && Guest::call(p, 63, dir, how, 1) == -9);
+    auto open = [&](const char *name, u64 flags, u64 resolve, u64 size = 24) {
+        u64 args[] = {flags, flags & 64 ? 0600ull : 0, resolve, 1};
+        p.put(how, args, sizeof args);
+        return Guest::call(p, 437, dir, g.text(name), how, size);
+    };
+    assert(open("test", 66, 8) >= 0 && open("test", 0, 32) >= 0);
+    assert(open("/test", 0, 16) >= 0 && open("/test", 0, 8) == -18);
+    assert(open("../data/test", 0, 8) == -18);
+    assert(open("../tmp", 0, 1) == -18);
+    assert(open("test/child", 0, 0) == -20);
+    assert(open("test", 0, 0, 16) == -22 && open("test", 0, 0, 32) == -7);
+    assert(Guest::call(p, 36, g.text("test"), dir, g.text("link", 128)) == 0);
+    assert(open("link", 0, 4) == -40 && open("link", 0, 8) >= 0);
+    auto link = open("link", 0x208000, 4);
+    assert(link >= 0 && Guest::call(p, 78, link, g.text(""), how, 4) == 4);
+    assert(memcmp(p.pointer(how, Read), "test", 4) == 0);
+    assert(Guest::call(p, 25, link, 4, 2) == -9);
+    assert(open("/proc/self/fd/0", 0, 2) == -40);
+}
+
 void filesystemTests(const char *firmware) {
     hardLinks(firmware);
     storageQuota(firmware);
     truncateFiles(firmware);
     closeRange(firmware);
     accessChecks(firmware);
+    pathResolution(firmware);
 }

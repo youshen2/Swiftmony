@@ -37,7 +37,7 @@ bool loopsBack(const GuestHandle &child, const GuestHandle &parent, int depth = 
 } // namespace
 
 int Process::ready(const GuestHandle &h) {
-    if (!h)
+    if (!h || (h->flags & 0x200000))
         return Invalid;
     if (h->observedPid) {
         if (kernel->find(h->observedPid))

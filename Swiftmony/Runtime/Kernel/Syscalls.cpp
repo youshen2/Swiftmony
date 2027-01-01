@@ -275,7 +275,7 @@ s64 Process::filesCall() {
     }
     if (nr == 34 || nr == 35 || nr == 52 || nr == 53 || nr == 54 || nr == 55) {
         bool byFd = nr == 52 || nr == 55;
-        if (byFd && !handle)
+        if (byFd && (!handle || (handle->flags & 0x200000)))
             return -9;
         auto path = byFd ? handle->file.path : resolve(fd, x[1]);
         if (nr == 53 || (nr == 54 && !(x[4] & 0x100)))
@@ -339,6 +339,8 @@ s64 Process::filesCall() {
             closeFile((int)x[1]);
             return addFile(handle, (int)x[2], (int)x[1]);
         }
+        if ((handle->flags & 0x200000) && x[1] > 3 && x[1] != 1030)
+            return -9;
         switch (x[1]) {
         case 0:
         case 1030:
@@ -433,19 +435,52 @@ s64 Process::filesCall() {
         bits >>= uid == owner ? 6 : member ? 3 : 0;
         return (bits & mode) == mode ? 0 : -13;
     }
-    if (nr == 56) {
-        auto path = resolve(fd, x[1], true, &visible);
-        if ((x[2] & 64) && scratch->nodes.contains(Scratch::parent(path))) {
-            int rc = createNode(path, S_IFREG | (x[3] & 07777));
-            if (rc && (rc != -17 || (x[2] & 128)))
+    if (nr == 56 || nr == 437) {
+        u64 flags = x[2], mode = x[3], restrictions = 0;
+        if (nr == 437) {
+            struct OpenHow { u64 flags, mode, resolve; };
+            if (x[3] < sizeof(OpenHow))
+                return -22;
+            if (x[3] > pageSize)
+                return -7;
+            auto how = get<OpenHow>(x[2]);
+            for (size_t i = sizeof how; i < x[3]; ++i)
+                if (get<u8>(x[2] + i))
+                    return -7;
+            flags = how.flags;
+            mode = how.mode;
+            restrictions = how.resolve;
+            if (flags & ~0x3fffffull || (flags & 3) == 3 || (mode && !(flags & 64)) ||
+                mode & ~07777ull || ((flags & 0x200000) && (flags & ~0x28c000ull)))
+                return -22;
+        }
+        if (flags & 0x200000)
+            flags &= 0x28c000; // O_PATH retains only directory, no-follow and close-on-exec.
+        if ((flags & 0x4040) == 0x4040)
+            return -22;
+        bool follow = !(flags & 0x8000) && (flags & 192) != 192;
+        std::string path;
+        if (nr == 437) {
+            if (int rc = resolveOpen(fd, x[1], flags, restrictions, path, visible))
+                return rc;
+        } else {
+            path = resolve(fd, x[1], follow, &visible);
+        }
+        if ((flags & 64) && scratch->nodes.contains(Scratch::parent(path))) {
+            int rc = createNode(path, S_IFREG | (mode & 07777));
+            if (rc && (rc != -17 || (flags & 128)))
                 return rc;
             if (!rc)
                 notify(path, S_IFREG, 0x100);
         }
-        auto f = openFile(path);
+        auto f = openFile(path, follow);
+        if (S_ISDIR(f.mode) && (flags & (3 | 64 | 512)))
+            return -21;
+        if (S_ISLNK(f.mode) && !(flags & 0x200000))
+            return -40;
         // Search-only directories (notably appspawn's 0711 sandbox roots)
         // permit known paths, but opening them for enumeration requires read.
-        bool readDir = !(x[2] & 0x200000);
+        bool readDir = !(flags & 0x200000);
         if (S_ISDIR(f.mode) && readDir && !(capabilities[0] & 6)) {
             if (auto it = scratch->nodes.find(f.path); it != scratch->nodes.end()) {
                 auto &entry = *it->second;
@@ -457,45 +492,51 @@ s64 Process::filesCall() {
             }
         }
         path = f.path;
-        if (path == "/dev/swiftmony/keys" && ((x[2] & 3) || !(isKeyStore() || isUserAuth())))
+        if (path == "/dev/swiftmony/keys" && ((flags & 3) || !(isKeyStore() || isUserAuth())))
             return -13;
-        if ((x[2] & 0x4000) && !S_ISDIR(f.mode))
+        if ((flags & 0x4000) && !S_ISDIR(f.mode))
             return -20;
+        if (flags & 0x200000) {
+            auto d = std::make_shared<Descriptor>(std::move(f), (int)flags & 0x20c000);
+            d->inode = scratch->inode(path);
+            d->directory = visible;
+            return addFile(d, (int)flags);
+        }
         if (auto it = scratch->nodes.find(path); it != scratch->nodes.end() && it->second->control) {
-            if ((x[2] & 3) && !(f.mode & 0222))
+            if ((flags & 3) && !(f.mode & 0222))
                 return -13;
-            auto d = std::make_shared<Descriptor>(std::move(f), (int)x[2]);
+            auto d = std::make_shared<Descriptor>(std::move(f), (int)flags);
             d->control = true;
             d->inode = it->second;
-            return addFile(d, (int)x[2]);
+            return addFile(d, (int)flags);
         }
         if (auto it = scratch->nodes.find(path); it != scratch->nodes.end() && it->second->data) {
             auto b = it->second->data;
-            bool writable = (x[2] & 3) != 0;
-            if ((writable || (x[2] & 512)) && !b->verityDigest.empty())
+            bool writable = (flags & 3) != 0;
+            if ((writable || (flags & 512)) && !b->verityDigest.empty())
                 return -1;
             if (writable && path.starts_with("/sys/devices/virtual/") && path.ends_with("/uevent")) {
                 if (uid && uid != 1004)
                     return -13;
-                return open(std::move(f), (int)x[2], b);
+                return open(std::move(f), (int)flags, b);
             }
             if (writable && !b->available)
                 return -30;
-            if (writable && (x[2] & 512)) {
+            if (writable && (flags & 512)) {
                 b->resize(0);
                 it->second->modified = it->second->changed = fileTime(*this);
                 notify(path, f.mode, 2);
             }
-            return open(std::move(f), (int)x[2], b);
+            return open(std::move(f), (int)flags, b);
         }
-        if ((x[2] & 3) && !S_ISCHR(f.mode) &&
+        if ((flags & 3) && !S_ISCHR(f.mode) &&
             !((f.path.starts_with("/proc/") || f.path.starts_with("/sys/fs/selinux/")) && (f.mode & 0222)))
             return -30;
-        return open(std::move(f), (int)x[2]);
+        return open(std::move(f), (int)flags);
     }
     if (nr == 78) {
-        auto f = openFile(resolve(fd, x[1]), false);
-        if (!S_ISLNK(f.mode))
+        auto f = handle && !get<char>(x[1]) ? handle->file : openFile(resolve(fd, x[1]), false);
+        if (!S_ISLNK(f.mode) || !x[3])
             return -22;
         auto b = f.read();
         u64 n = std::min<u64>(b.size(), x[3]);
@@ -618,6 +659,8 @@ s64 Process::filesCall() {
     if (!handle)
         return -9;
     auto &d = *handle;
+    if (d.flags & 0x200000)
+        return -9;
     if (d.observedPid)
         return nr == 29 ? -25 : -22;
     if (d.notifications && (nr == 29 || nr == 63))
@@ -939,7 +982,7 @@ s64 Process::syscall() {
         return mountCall();
     case 32: {
         auto file = table->get((int)x[0]);
-        if (!file)
+        if (!file || (file->flags & 0x200000))
             return -9;
         int type = (int)x[1] & ~4;
         if (type != 1 && type != 2 && type != 8)
@@ -984,6 +1027,7 @@ s64 Process::syscall() {
     case 29:
     case 48:
     case 436:
+    case 437:
     case 439:
     case 49:
     case 50:

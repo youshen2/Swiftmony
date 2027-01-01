@@ -52,7 +52,7 @@ s64 Process::memoryCall() {
         AddressSpace::Region region{address + up(length), (int)x[2] & 7, shared, nullptr, 0, {}};
         if (!anonymous) {
             auto d = table->get((int)x[4]);
-            if (!d)
+            if (!d || (d->flags & 0x200000))
                 return -9;
             if (d->binderIndex >= 0)
                 return kernel->binder(d->binderIndex).map(*this, address, up(length));

@@ -210,3 +210,97 @@ s64 Process::mountCall() {
         return -19;
     return 0;
 }
+
+// openat2 walks components before normalizing ".." so an escape attempt
+// cannot be hidden by a later component or by a link in a firmware image.
+int Process::resolveOpen(int fd, u64 arg, u64 flags, u64 restrictions, std::string &path,
+                         std::string &visible) {
+    constexpr u64 noXdev = 1, noMagic = 2, noLinks = 4, beneath = 8, inRoot = 16, cached = 32;
+    if (restrictions & ~63ull || (restrictions & (beneath | inRoot)) == (beneath | inRoot))
+        return -22;
+    if ((restrictions & cached) && (flags & (64 | 512)))
+        return -11;
+    std::string pending = stringAt(arg);
+    if (pending.empty())
+        return -2;
+    if (pending.starts_with('/') && (restrictions & beneath))
+        return -18;
+    visible = "/";
+    if (!pending.starts_with('/') || (restrictions & inRoot)) {
+        if (fd == -100)
+            visible = directories->cwd;
+        else {
+            auto dir = table->get(fd);
+            if (!dir)
+                return -9;
+            if (!S_ISDIR(dir->file.mode))
+                return -20;
+            visible = dir->directory.empty() ? dir->file.path : dir->directory;
+        }
+    }
+    auto root = restrictions & (beneath | inRoot) ? visible : "/";
+    auto mount = [&](std::string name) {
+        name = directories->absolute(name);
+        while (name != "/" && !mounts->mounts.contains(name) && Scratch::parent(name) != "/")
+            name = Scratch::parent(name);
+        return name;
+    };
+    auto origin = mount(visible);
+    int links = 0;
+    while (!pending.empty()) {
+        auto end = pending.find('/');
+        auto part = pending.substr(0, end);
+        pending.erase(0, end == pending.npos ? end : end + 1);
+        if (part.empty() || part == ".")
+            continue;
+        if (part == "..") {
+            if (visible != root)
+                visible = Scratch::parent(visible);
+            else if (restrictions & beneath)
+                return -18;
+            if ((restrictions & noXdev) && mount(visible) != origin)
+                return -18;
+            continue;
+        }
+        auto name = (visible == "/" ? "" : visible) + "/" + part;
+        if ((restrictions & noXdev) && mount(name) != origin)
+            return -18;
+        auto backing = mounts->backing(directories->absolute(name));
+        if ((restrictions & cached) && !scratch->nodes.contains(backing))
+            return -11;
+        bool last = end == pending.npos;
+        File file;
+        try {
+            file = openFile(backing, false);
+        } catch (const std::system_error &error) {
+            if (!last || !(flags & 64) || error.code().value() != ENOENT)
+                throw;
+            visible = name;
+            break;
+        }
+        if (S_ISLNK(file.mode) && !(last && ((flags & 0x8000) || (flags & 192) == 192))) {
+            if ((restrictions & noLinks) || ++links > 40)
+                return -40;
+            if ((restrictions & (noMagic | beneath | inRoot)) && backing.starts_with("/proc/") &&
+                (backing.find("/fd/") != backing.npos || backing.ends_with("/exe") ||
+                 backing.find("/ns/") != backing.npos || backing.ends_with("/cwd") || backing.ends_with("/root")))
+                return -40;
+            auto bytes = file.read();
+            std::string target(bytes.begin(), bytes.end());
+            if (target.starts_with('/')) {
+                if ((restrictions & beneath) || ((restrictions & noXdev) && mount(root) != origin))
+                    return -18;
+                visible = root;
+            }
+            pending = last ? target : target + "/" + pending;
+            if (pending.size() >= 4096)
+                return -36;
+        } else {
+            if (!last && !S_ISDIR(file.mode))
+                return -20;
+            visible = name;
+        }
+    }
+    path = mounts->backing(directories->absolute(visible));
+    return 0;
+}
