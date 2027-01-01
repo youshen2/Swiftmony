@@ -295,8 +295,8 @@ static void vra_sync_all(BE *be);
 static void vra_inval_all(BE *be);
 static void vra_slow_store_dirty(BE *be);
 static void vra_slow_reload_all(BE *be);
-static void vra_spill(BE *be, unsigned vn);
-static void vra_flush(BE *be, unsigned vn);
+static int vra_use(BE *be, unsigned vn);
+static int vra_map(BE *be, unsigned vn);
 
 static void slow_store_dirty(BE *be) {
     for (int v = 0; v < VREG_N; v++)
@@ -641,11 +641,12 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
     unsigned sz = 1u << szl;
     int need = is_st ? 2 : 1;
 
-    /* Vector mem ops work on c->v[] directly: LDV overwrites the register
-     * (spill first so a fault still sees the old value, then drop the
-     * stale mapping), STV reads it (make memory current, keep it). */
-    if (o->op == IRO_LDV) vra_spill(be, MDESC_RT(desc));
-    else if (o->op == IRO_STV) vra_flush(be, MDESC_RT(desc));
+    /* Reserve loads without marking a fresh slot dirty. The miss snapshot
+     * must preserve the old Vd on a fault and reload the helper's result
+     * on success. Stores read the cached register directly. */
+    int hv = -1;
+    if (is_v)
+        hv = is_st ? vra_use(be, MDESC_RT(desc)) : vra_map(be, MDESC_RT(desc));
 
     materialize_flags(be);                        /* the slow path can call C */
     int hb = -1;
@@ -686,30 +687,14 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
             if (sign) ei(e, enc_sbfm(is64, 16, 16, 0, sz * 8 - 1));
         }
     } else {
-        unsigned vd = MDESC_RT(desc), gs = szl > 3 ? 3 : szl;
-        ei(e, enc_addr(17, 2, 1));               /* x17 = host ptr */
-        if (is_st) {
-            ei(e, enc_ldr(3, 16, 28, (unsigned)OFF_V(vd)));
-            ei(e, enc_ldst0(gs, 0, 16, 17));
-            if (szl == 4) {
-                ei(e, enc_ldr(3, 16, 28, (unsigned)OFF_V(vd) + 8));
-                ei(e, enc_str(3, 16, 17, 8));
-            }
-        } else {
-            ei(e, enc_ldst0(gs, 1, 16, 17));      /* zero-extended */
-            ei(e, enc_str(3, 16, 28, (unsigned)OFF_V(vd)));
-            if (szl == 4) {
-                ei(e, enc_ldr(3, 16, 17, 8));
-                ei(e, enc_str(3, 16, 28, (unsigned)OFF_V(vd) + 8));
-            } else {
-                ei(e, enc_movz(1, 16, 0, 0));
-                ei(e, enc_str(3, 16, 28, (unsigned)OFF_V(vd) + 8));   /* clear high */
-            }
-        }
+        /* SIMD LDR/STR B,H,S,D,Q [x2,x1]. Sub-Q loads zero the upper bits. */
+        u32 op = enc_ldstr(szl & 3, !is_st, (unsigned)hv, 2, 1);
+        ei(e, op | 0x04000000u | (szl == 4 ? 0x00800000u : 0));
     }
     defer_memory(be, miss, o, 1, (s64)o->imm);
 
     /* ---- merge: commit a load to its register ---- */
+    if (o->op == IRO_LDV) be->vdirty[MDESC_RT(desc)] = 1;
     if (o->op == IRO_LD && o->dst != VREG_ZERO) {
         int hd = ra_def(be, o->dst);
         ei(e, enc_mov(1, (unsigned)hd, 16));
@@ -959,15 +944,19 @@ static int vra_use(BE *be, unsigned vn) {
     be->vlru[h] = ++be->stamp;
     return h;
 }
-static int vra_def(BE *be, unsigned vn) {
+static int vra_map(BE *be, unsigned vn) {
     int h = be->vv2h[vn];
     if (h < 0) {
         h = vra_alloc(be);
         be->vv2h[vn] = (s8)h;
         be->vh2v[h] = (u8)vn;
     }
-    be->vdirty[vn] = 1;
     be->vlru[h] = ++be->stamp;
+    return h;
+}
+static int vra_def(BE *be, unsigned vn) {
+    int h = vra_map(be, vn);
+    be->vdirty[vn] = 1;
     return h;
 }
 static void vra_flush(BE *be, unsigned vn) {     /* memory current, keep */
