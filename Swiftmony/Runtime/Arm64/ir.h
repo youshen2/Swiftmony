@@ -399,10 +399,7 @@ typedef struct IROp {
  * outlier by a wide margin — an address-mask op plus DCZVA_STORES stores —
  * where the next largest (LDP with writeback) is 6. jit_fe_block must leave
  * this much headroom free before translating another instruction, PLUS one
- * slot for the IRO_JMP it appends when the budget runs out. Under-reserving
- * does not merely truncate a block: the append runs off the end of ops[],
- * and the liveness pass then indexes live_after[] one past its last element,
- * which is 8 bytes past the end of the heap allocation. */
+ * slot for the IRO_JMP it appends when the budget runs out. */
 #define IR_MAX_OPS_PER_INSN (DCZVA_STORES + 1)
 
 /* Sized from an ~4-ops-per-instruction average, not from the worst case: a
@@ -423,12 +420,6 @@ typedef struct IRBlock {
      * costs the inline FP surface, which is everything on most hosts and
      * almost nothing on one that carries the mode in its own FPCR. */
     u8   fpmode;
-    /* Per-op vreg liveness (bit v set = vreg v live after this op). Computed
-     * by fe_liveness for a free-after-last-use allocator; NO backend reads it
-     * yet — both allocate LRU-style and spill on demand. Kept because the
-     * same backward walk already has to run for flags_dead, which is used.
-     * Anything wiring it up should re-check the def/use tables first. */
-    u64  live_after[IR_MAX_OPS];
 } IRBlock;
 
 /* Translate at most max_insns from this page, stopping at a branch or page end. */

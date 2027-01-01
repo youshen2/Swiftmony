@@ -1612,16 +1612,12 @@ static int op_writes_flags(const IROp *o) {
     }
 }
 
-static void fe_liveness(IRBlock *ir) {
-    /* Guest registers are always live-out (successor blocks read them);
-     * temps die inside the block. NZCV is live-out too (conservative). */
-    u64 live = ((1ULL << 32) - 1) | (1ULL << VREG_SP);
+static void mark_dead_flags(IRBlock *ir) {
+    /* Successor blocks and interpreter helpers may read NZCV. */
     int flags_live = 1;
     for (int i = ir->n - 1; i >= 0; i--) {
         IROp *o = &ir->ops[i];
-        ir->live_after[i] = live;
-        if (o->op == IRO_CALL1) {           /* uses and defines everything */
-            live = ((1ULL << 32) - 1) | (1ULL << VREG_SP);
+        if (o->op == IRO_CALL1) {
             flags_live = 1;                 /* helper may read/write NZCV */
             continue;
         }
@@ -1633,58 +1629,6 @@ static void fe_liveness(IRBlock *ir) {
             flags_live = 0;
         }
         if (op_reads_flags(o)) flags_live = 1;
-        /* register liveness: def kills, uses gen */
-        switch (o->op) {
-            case IRO_JMP: case IRO_NOP:
-                break;
-            default:
-                /* Ops whose `dst` field is not a GPR definition are listed
-                 * here. IRO_LDV/IRO_STV belong: put_ldv/put_stv leave dst at
-                 * the ir_put default of 0, which is guest x0, and their real
-                 * destination is the V register packed into aux. Treating
-                 * that placeholder as a def would kill x0's liveness at every
-                 * vector load or store. */
-                if (o->dst < VREG_N && o->dst != VREG_ZERO &&
-                    !(o->op >= IRO_CCMPR && o->op <= IRO_CCMNI) &&
-                    o->op != IRO_ST && o->op != IRO_STV &&
-                    o->op != IRO_LDV && o->op != IRO_BCOND &&
-                    o->op != IRO_CBZ && o->op != IRO_CBNZ &&
-                    o->op != IRO_TBZ && o->op != IRO_TBNZ &&
-                    o->op != IRO_JMPIND)
-                    live &= ~(1ULL << o->dst);
-                if (o->a < VREG_N && o->a != VREG_ZERO &&
-                    o->op != IRO_MOVI)
-                    live |= 1ULL << o->a;
-                if (o->b < VREG_N && o->b != VREG_ZERO) {
-                    switch (o->op) {
-                        case IRO_ADD: case IRO_ADDS: case IRO_SUB:
-                        case IRO_SUBS: case IRO_ADC: case IRO_ADCS:
-                        case IRO_SBC: case IRO_SBCS:
-                        case IRO_AND: case IRO_ANDS:
-                        case IRO_BIC: case IRO_BICS: case IRO_ORR:
-                        case IRO_ORN: case IRO_EOR: case IRO_EON:
-                        case IRO_LSLV: case IRO_LSRV: case IRO_ASRV:
-                        case IRO_RORV: case IRO_EXTR: case IRO_MADD:
-                        case IRO_MSUB: case IRO_SMADDL: case IRO_SMSUBL:
-                        case IRO_UMADDL: case IRO_UMSUBL: case IRO_SMULH:
-                        case IRO_UMULH: case IRO_UDIV: case IRO_SDIV:
-                        case IRO_CSEL: case IRO_CSINC: case IRO_CSINV:
-                        case IRO_CSNEG: case IRO_CCMPR: case IRO_CCMNR:
-                        case IRO_ST: case IRO_ATOMIC:
-                            live |= 1ULL << o->b;
-                            break;
-                        default:
-                            break;
-                    }
-                }
-                if ((o->op == IRO_MADD || o->op == IRO_MSUB ||
-                     o->op == IRO_SMADDL || o->op == IRO_SMSUBL ||
-                     o->op == IRO_UMADDL || o->op == IRO_UMSUBL ||
-                     o->op == IRO_ATOMIC) &&
-                    o->cc < VREG_N && o->cc != VREG_ZERO)
-                    live |= 1ULL << o->cc;
-                break;
-        }
     }
 }
 
@@ -1739,10 +1683,7 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache, u32 max_insn
         p += 4;
         if (r == FE_END) break;
         /* Stop while ops[] still holds a worst-case instruction AND the
-         * IRO_JMP appended just below. The old reserve was a flat 8, one
-         * short of DC ZVA's 9, so a block landing exactly on the boundary
-         * wrote one IROp past ops[] — which is &ir->n — and fe_liveness then
-         * wrote live_after[IR_MAX_OPS], 8 bytes past the heap block. */
+         * IRO_JMP appended just below. */
         if (guest_n >= max_insns ||
             (p & (GUEST_PAGE_SIZE - 1)) == 0 ||
             ir->n + IR_MAX_OPS_PER_INSN + 1 > IR_MAX_OPS) {
@@ -1750,6 +1691,6 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache, u32 max_insn
             break;
         }
     }
-    fe_liveness(ir);
+    mark_dead_flags(ir);
     return guest_n;
 }
