@@ -111,6 +111,7 @@ void Process::dispatch() {
         case 240:
         case 424:
         case 435:
+        case 436:
             if (result >= 0)
                 ++kernel->revision;
             break;

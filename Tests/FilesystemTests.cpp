@@ -76,8 +76,22 @@ static void truncateFiles(const char *firmware) {
     assert(Guest::call(p, 45, g.text("/data", 128), 2) == -21);
 }
 
+static void closeRange(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    assert(Guest::call(p, 23, 1) == 3 && Guest::call(p, 24, 1, 50) == 50);
+    auto &child = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x400 | 17));
+    assert(Guest::call(child, 436, 3, 1) == -22);
+    assert(Guest::call(child, 436, 3, ~0u, 6) == 0); // unshare, mark close-on-exec
+    assert(Guest::call(child, 25, 50, 1) == 1 && Guest::call(p, 25, 50, 1) == 0);
+    assert(Guest::call(child, 436, 4, ~0u) == 0);
+    assert(child.table->get(3) && !child.table->get(50) && p.table->get(50));
+    assert(Guest::call(child, 436, 3, 3) == 0 && child.table->closeOnExec.empty());
+}
+
 void filesystemTests(const char *firmware) {
     hardLinks(firmware);
     storageQuota(firmware);
     truncateFiles(firmware);
+    closeRange(firmware);
 }

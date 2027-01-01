@@ -94,7 +94,7 @@ s64 Process::filesCall() {
     auto x = cpu.x;
     int fd = (int)x[0];
     u64 nr = x[8];
-    auto handle = nr == 57 ? nullptr : table->get(fd);
+    auto handle = nr == 436 || nr == 57 ? nullptr : table->get(fd);
     std::string visible;
     auto open = [&](File f, int flags, std::shared_ptr<Storage> data = {}) {
         auto d = std::make_shared<Descriptor>(std::move(f), flags, std::move(data));
@@ -131,6 +131,24 @@ s64 Process::filesCall() {
             notify(d->file.path, d->file.mode, 0x20);
         return result;
     };
+    if (nr == 436) {
+        u32 first = (u32)x[0], last = (u32)x[1];
+        if (first > last || (x[2] & ~6ull))
+            return -22;
+        if ((x[2] & 2) && table.use_count() > 1)
+            table = std::make_shared<DescriptorTable>(*table);
+        if (first < DescriptorTable::limit) {
+            for (auto it = table->files.lower_bound((int)first);
+                 it != table->files.end() && (u32)it->first <= last;) {
+                int n = (it++)->first;
+                if (x[2] & 4)
+                    table->closeOnExec.insert(n);
+                else
+                    closeFile(n);
+            }
+        }
+        return 0;
+    }
     if (nr == 279) {
         auto storage = std::make_shared<Storage>(scratch->available);
         if (!(x[1] & 2))
@@ -935,6 +953,7 @@ s64 Process::syscall() {
     case 25:
     case 29:
     case 48:
+    case 436:
     case 439:
     case 49:
     case 50:
@@ -1403,9 +1422,8 @@ s64 Process::processCall() {
     auto count = cpu.icount;
     vm = std::make_shared<AddressSpace>();
     table = std::make_shared<DescriptorTable>(*table);
-    for (int n : table->closeOnExec)
-        table->files.erase(n);
-    table->closeOnExec.clear();
+    while (!table->closeOnExec.empty())
+        closeFile(*table->closeOnExec.begin());
     group->actions = std::make_shared<std::array<Action, 65>>(*group->actions);
     std::erase_if(group->timers, [](auto &item) { return item.first >= 0; });
     group->timerSignals.clear();
