@@ -13,11 +13,12 @@ void FileNotifications::enqueue(int id, u32 mask, u32 cookie, const std::string 
     memcpy(record.data(), header, sizeof header);
     if (size)
         memcpy(record.data() + 16, name.c_str(), name.size() + 1);
-    if (records.empty() || records.back() != record)
-        records.push_back(std::move(record));
+    if (records.empty() || records.back().bytes != record)
+        records.push_back({std::move(record), {}});
 }
 
-void Kernel::notify(const std::string &path, u32 mode, u32 event, u32 cookie) {
+void Process::notify(const std::string &path, u32 mode, u32 event, u32 cookie) {
+    auto &watchers = kernel->watchers;
     if (watchers.empty() || path.empty())
         return;
     auto parent = Scratch::parent(path);
@@ -25,6 +26,11 @@ void Kernel::notify(const std::string &path, u32 mode, u32 event, u32 cookie) {
         auto stream = weak.lock();
         if (!stream)
             return true;
+        if (stream->fanFlags >= 0) {
+            if (stream->report(*this, path, parent, mode, event))
+                ++kernel->revision;
+            return false;
+        }
         auto emit = [&](const std::string &key, u32 bits, bool child) {
             auto it = stream->watches.find(key);
             if (it == stream->watches.end())
@@ -35,12 +41,12 @@ void Kernel::notify(const std::string &path, u32 mode, u32 event, u32 cookie) {
                 if (S_ISDIR(mode))
                     bits |= 0x40000000;
                 stream->enqueue(id, bits, cookie, child ? path.substr(path.rfind('/') + 1) : "");
-                ++revision;
+                ++kernel->revision;
             }
             if ((!child && event == 0x200) || (matched && (mask & 0x80000000))) {
                 stream->enqueue(id, 0x8000);
                 stream->watches.erase(it);
-                ++revision;
+                ++kernel->revision;
             }
         };
         if (path != parent)
@@ -53,13 +59,23 @@ void Kernel::notify(const std::string &path, u32 mode, u32 event, u32 cookie) {
 
 s64 Process::notificationCall() {
     auto x = cpu.x;
-    if (x[8] == 26) {
-        if (x[0] & ~0x80800ull)
+    if (x[8] == 26 || x[8] == 262) {
+        bool fan = x[8] == 262;
+        if (fan && !(capabilities[0] & (1u << 21)))
+            return -1;
+        if (fan && ((x[0] & ~0xf33ull) || ((x[0] & 0x800) && !(x[0] & 0x400)) || (x[1] & 3)))
             return -22;
-        auto h = std::make_shared<Descriptor>(File{"inotify", S_IFREG | 0400, 0, {}}, (int)x[0]);
+        if (!fan && (x[0] & ~0x80800ull))
+            return -22;
+        auto flags = fan ? ((x[0] & 1 ? 0x80000 : 0) | (x[0] & 2 ? 0x800 : 0)) : (int)x[0];
+        auto h = std::make_shared<Descriptor>(File{fan ? "fanotify" : "inotify", S_IFREG | 0400, 0, {}}, flags);
         h->notifications = std::make_shared<FileNotifications>();
+        if (fan) {
+            h->notifications->fanFlags = (int)x[0];
+            h->notifications->fileFlags = (int)x[1];
+        }
         kernel->watchers.emplace_back(h->notifications);
-        return table->add(h, (int)x[0]);
+        return table->add(h, flags);
     }
     auto h = table->get((int)x[0]);
     if (!h)
@@ -67,6 +83,10 @@ s64 Process::notificationCall() {
     if (!h->notifications)
         return -22;
     auto &stream = *h->notifications;
+    if (x[8] == 263)
+        return stream.fanFlags >= 0 ? markFiles(stream) : -22;
+    if (stream.fanFlags >= 0 && (x[8] == 27 || x[8] == 28))
+        return -22;
     if (x[8] == 27) {
         u32 mask = (u32)x[2];
         if (!(mask & 0xfff))
@@ -98,7 +118,7 @@ s64 Process::notificationCall() {
             return -25;
         u32 size = 0;
         for (auto &record : stream.records)
-            size += record.size();
+            size += record.bytes.size();
         put(x[2], &size, 4);
         return 0;
     }
@@ -107,10 +127,21 @@ s64 Process::notificationCall() {
     u64 used = 0;
     while (!stream.records.empty()) {
         auto &record = stream.records.front();
-        if (record.size() > x[2] - used)
+        if (record.bytes.size() > x[2] - used)
             break;
-        put(x[1] + used, record.data(), record.size());
-        used += record.size();
+        int fd = -1;
+        if (record.file) {
+            fd = table->add(record.file, stream.fileFlags);
+            if (fd < 0)
+                return used ? (s64)used : fd;
+            memcpy(record.bytes.data() + 16, &fd, 4);
+        }
+        if (!transfer(x[1] + used, record.bytes.data(), record.bytes.size(), true, Write)) {
+            if (fd >= 0)
+                table->close(fd);
+            return used ? (s64)used : -14;
+        }
+        used += record.bytes.size();
         stream.records.pop_front();
     }
     return used ? (s64)used : -22;
@@ -154,7 +185,7 @@ s64 Process::copyFile() {
         put(destOffset, &to, 8);
     else
         dest->offset = to;
-    kernel->notify(source->file.path, source->file.mode, 1);
-    kernel->notify(dest->file.path, dest->file.mode, 2);
+    notify(source->file.path, source->file.mode, 1);
+    notify(dest->file.path, dest->file.mode, 2);
     return length;
 }

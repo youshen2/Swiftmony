@@ -88,7 +88,6 @@ struct Kernel {
     std::vector<std::weak_ptr<InputStream>> inputs;
     std::vector<std::weak_ptr<FileNotifications>> watchers;
     u32 renameCookie = 0;
-    void notify(const std::string &path, u32 mode, u32 event, u32 cookie = 0);
     void deliverInput();
     u64 transactions = 0;
     std::set<std::string> packagesOpened;

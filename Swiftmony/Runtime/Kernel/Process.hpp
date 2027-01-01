@@ -22,6 +22,8 @@ struct Process : Machine {
     s64 interfaceStats();
     s64 eventCall();
     s64 notificationCall();
+    void notify(const std::string &path, u32 mode, u32 event, u32 cookie = 0);
+    s64 markFiles(FileNotifications &stream);
     s64 copyFile();
     int ready(const GuestHandle &handle);
     s64 transferSocket(const GuestHandle &handle);

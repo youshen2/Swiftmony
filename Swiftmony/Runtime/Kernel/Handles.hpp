@@ -51,6 +51,7 @@ struct Events {
     bool semaphore = false, wallTimer = false;
     int clock = 0;
 };
+struct Process;
 struct FileNotifications {
     struct Subscription {
         int id;
@@ -58,7 +59,13 @@ struct FileNotifications {
     };
     int next = 1;
     std::map<std::string, Subscription> watches;
-    std::deque<File::Bytes> records;
+    struct Record {
+        File::Bytes bytes;
+        GuestHandle file;
+    };
+    std::deque<Record> records;
+    int fanFlags = -1, fileFlags = 0;
+    bool report(Process &source, const std::string &path, const std::string &parent, uint32_t mode, uint32_t event);
     void enqueue(int id, uint32_t mask, uint32_t cookie = 0, const std::string &name = {});
 };
 
@@ -70,6 +77,7 @@ struct Descriptor {
     int binderIndex = -1;
     int observedPid = 0; // Guest PIDs are unique across the lifetime of a kernel.
     bool control = false;
+    bool eventFile = false;
     std::shared_ptr<Endpoint> socket;
     std::shared_ptr<Events> events;
     std::shared_ptr<FileNotifications> notifications;

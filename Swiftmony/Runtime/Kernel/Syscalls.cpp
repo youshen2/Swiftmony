@@ -108,7 +108,7 @@ s64 Process::filesCall() {
             S_ISREG(d->file.mode))
             kernel->packagesOpened.insert(d->file.path);
         if (result >= 0)
-            kernel->notify(d->file.path, d->file.mode, 0x20);
+            notify(d->file.path, d->file.mode, 0x20);
         return result;
     };
     if (nr == 279) {
@@ -143,7 +143,7 @@ s64 Process::filesCall() {
         }
         if (mode && start < end)
             memset(file.bytes.data() + start, 0, end - start);
-        kernel->notify(handle->file.path, handle->file.mode, 2);
+        notify(handle->file.path, handle->file.mode, 2);
         return 0;
     }
     if (nr == 46) {
@@ -156,7 +156,7 @@ s64 Process::filesCall() {
             return -1;
         if (!storage.resize(x[1]))
             return -28;
-        kernel->notify(handle->file.path, handle->file.mode, 2);
+        notify(handle->file.path, handle->file.mode, 2);
         return 0;
     }
     if (nr == 33)
@@ -169,7 +169,7 @@ s64 Process::filesCall() {
         if (auto rc = createNode(path, S_IFLNK | 0777))
             return rc;
         scratch->nodes.at(path).data = std::make_shared<Storage>(File::Bytes(value.begin(), value.end()));
-        kernel->notify(path, S_IFLNK, 0x100);
+        notify(path, S_IFLNK, 0x100);
         return 0;
     }
     if (nr == 38 || nr == 276) {
@@ -177,8 +177,8 @@ s64 Process::filesCall() {
         auto rc = scratch->rename(from, to, nr == 276 ? (u32)x[4] : 0);
         if (!rc && from != to) {
             auto mode = scratch->nodes.at(to).mode;
-            kernel->notify(from, mode, 0x40, ++kernel->renameCookie);
-            kernel->notify(to, mode, 0x80, kernel->renameCookie);
+            notify(from, mode, 0x40, ++kernel->renameCookie);
+            notify(to, mode, 0x80, kernel->renameCookie);
         }
         return rc;
     }
@@ -192,7 +192,7 @@ s64 Process::filesCall() {
         if (nr == 34) {
             auto rc = createNode(path, S_IFDIR | (x[2] & 07777));
             if (!rc)
-                kernel->notify(path, S_IFDIR, 0x100);
+                notify(path, S_IFDIR, 0x100);
             return rc;
         }
         auto it = scratch->nodes.find(path);
@@ -213,7 +213,7 @@ s64 Process::filesCall() {
                 return -39;
             scratch->sockets.erase(path);
             scratch->attributes.erase(path);
-            kernel->notify(path, it->second.mode, 0x200);
+            notify(path, it->second.mode, 0x200);
             scratch->nodes.erase(it);
         } else if (nr == 52 || nr == 53) {
             it->second.mode = (it->second.mode & S_IFMT) | (x[byFd ? 1 : 2] & 07777);
@@ -225,7 +225,7 @@ s64 Process::filesCall() {
                 it->second.gid = group;
         }
         if (nr != 35)
-            kernel->notify(path, it->second.mode, 4);
+            notify(path, it->second.mode, 4);
         return 0;
     }
     if (nr == 24 || nr == 23 || nr == 25) {
@@ -311,7 +311,7 @@ s64 Process::filesCall() {
             if (rc && (rc != -17 || (x[2] & 128)))
                 return rc;
             if (!rc)
-                kernel->notify(path, S_IFREG, 0x100);
+                notify(path, S_IFREG, 0x100);
         }
         auto f = openFile(path);
         // Search-only directories (notably appspawn's 0711 sandbox roots)
@@ -392,7 +392,7 @@ s64 Process::filesCall() {
         entry.accessed = times[0];
         entry.modified = times[1];
         entry.changed = current;
-        kernel->notify(path, entry.mode, 4);
+        notify(path, entry.mode, 4);
         return 0;
     }
     if (nr == 79 || nr == 80 || nr == 291) {
@@ -476,8 +476,8 @@ s64 Process::filesCall() {
         return 0;
     }
     if (nr == 57) {
-        if (handle && handle.use_count() == 2)
-            kernel->notify(handle->file.path, handle->file.mode, (handle->flags & 3) ? 8 : 16);
+        if (handle && !handle->eventFile && handle.use_count() == 2)
+            notify(handle->file.path, handle->file.mode, (handle->flags & 3) ? 8 : 16);
         if (handle && kernel->locks.contains(handle->file.path)) {
             auto &locks = kernel->locks.at(handle->file.path);
             std::erase_if(locks, [&](auto &l) { return l.pid == pid; });
@@ -628,7 +628,7 @@ s64 Process::filesCall() {
                 if (n)
                     memcpy(b.bytes.data() + offset, s.data(), n);
                 if (n)
-                    kernel->notify(d.file.path, d.file.mode, 2);
+                    notify(d.file.path, d.file.mode, 2);
                 if (auto it = scratch->nodes.find(d.file.path); it != scratch->nodes.end())
                     it->second.modified = it->second.changed = fileTime(*this);
                 if (nr != 68)
@@ -726,8 +726,8 @@ s64 Process::filesCall() {
                 return 0;
             u64 n = std::min<u64>(count, b.length - offset);
             put(dest, b.bytes.data() + offset, n);
-            if (n)
-                kernel->notify(d.file.path, d.file.mode, 1);
+            if (n && !d.eventFile)
+                notify(d.file.path, d.file.mode, 1);
             return n;
         };
         if (nr == 67)
@@ -772,6 +772,8 @@ s64 Process::syscall() {
     case 26:
     case 27:
     case 28:
+    case 262:
+    case 263:
         return notificationCall();
     case 71:
     case 285:
