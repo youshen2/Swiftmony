@@ -204,6 +204,37 @@ static void chainedPages(const char *firmware) {
     }
 }
 
+static void binderWaits(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto fd = Guest::call(p, 56, -100, g.text("/dev/binder"), 2);
+    assert(fd >= 0);
+    constexpr u64 addr = Guest::buffer;
+    u64 request[] = {0, 0, 0, 64, 0, addr + 64};
+    p.put(addr, request, sizeof request);
+    Guest::call(p, 29, fd, 0xc0306201, addr);
+    auto &peer = g.kernel.binder(0).peers.at(p.pid);
+    auto &thread = peer.threads.at(p.tid);
+    assert(p.wait == Process::Wait::Binder);
+    peer.queue.push_back({0x7206}); // BR_TRANSACTION_COMPLETE
+    assert(!p.binderReader.ready(p.table->closed)); // not a looper
+    thread.queue.push_back({0x7206});
+    assert(p.binderReader.ready(p.table->closed));
+    p.dispatch();
+    assert(p.wait == Process::Wait::None && p.get<u64>(addr + 32) == 8);
+    peer.queue.clear();
+    thread.looper = true;
+    p.put(addr, request, sizeof request);
+    Guest::call(p, 29, fd, 0xc0306201, addr);
+    assert(thread.sleeping && !p.binderReader.ready(p.table->closed));
+    peer.queue.push_back({0x7206});
+    assert(p.binderReader.ready(p.table->closed));
+    peer.queue.clear();
+    assert(p.table->close(fd) == 0 && p.binderReader.ready(p.table->closed));
+    p.dispatch();
+    assert(!thread.sleeping && p.wait == Process::Wait::None && (s64)p.cpu.x[0] == -9);
+}
+
 static void scheduling(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -297,6 +328,7 @@ int main(int argc, char **argv) {
     mappedResize(argv[1]);
     executableImages(argv[1]);
     chainedPages(argv[1]);
+    binderWaits(argv[1]);
     scheduling(argv[1]);
     threadQoS(argv[1]);
     keyringIds(argv[1]);

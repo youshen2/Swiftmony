@@ -500,6 +500,7 @@ s64 Binder::read(Process &p, Thread &t, u64 buffer, u64 length, u64 &used, bool 
         if (nonblock)
             return -11;
         t.sleeping = accept;
+        p.binderReader = {&t, &peer, p.table->closed};
         return p.suspend(Process::Wait::Binder);
     }
     t.sleeping = false;

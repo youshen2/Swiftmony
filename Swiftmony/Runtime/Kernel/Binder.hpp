@@ -69,6 +69,16 @@ struct Binder {
         u64 allocate(u64 length);
         u32 handle(const std::shared_ptr<Node> &node);
     };
+    // The maps own both objects until the waiting thread is reaped. A
+    // looper can accept peer work only when it is not awaiting a reply.
+    struct Reader {
+        Thread *thread;
+        const Peer *peer;
+        u64 closed;
+        bool ready(u64 current) const {
+            return closed != current || !thread->queue.empty() || (thread->sleeping && !peer->queue.empty());
+        }
+    };
     std::shared_ptr<Node> manager;
     std::map<int, Peer> peers;
     s64 map(Process &p, u64 address, u64 length);

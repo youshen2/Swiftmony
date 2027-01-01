@@ -36,6 +36,8 @@ Process *Kernel::find(int pid) {
 }
 
 void Process::finishWait(s64 result) {
+    if (wait == Wait::Binder)
+        binderReader.thread->sleeping = false;
     if (wait == Wait::Futex && !piOwner)
         kernel->futexWaiters.erase({futex, tid});
     if (piOwner) {
@@ -51,6 +53,8 @@ void Process::finishWait(s64 result) {
 }
 
 void Process::dispatch() {
+    if (wait == Wait::Binder)
+        binderReader.thread->sleeping = false;
     wait = Wait::None;
     wakeTime = wallDeadline = 0;
     auto nr = cpu.x[8];
@@ -239,8 +243,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                         else
                             p.dispatch();
                     } else if (changed && p.wait == Process::Wait::Binder) {
-                        auto fd = p.table->get((int)p.cpu.x[0]);
-                        if (!fd || fd->binderIndex < 0 || binder(fd->binderIndex).readable(p))
+                        if (p.binderReader.ready(p.table->closed))
                             p.dispatch();
                         else
                             p.waitRevision = revision;

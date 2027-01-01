@@ -99,6 +99,7 @@ struct Descriptor {
 struct DescriptorTable {
     std::map<int, GuestHandle> files;
     std::set<int> closeOnExec;
+    uint64_t closed = 0;
     static constexpr int limit = 4096;
     GuestHandle get(int fd) const {
         auto it = files.find(fd);
@@ -106,6 +107,9 @@ struct DescriptorTable {
     }
     int close(int fd) {
         closeOnExec.erase(fd);
-        return files.erase(fd) ? 0 : -9;
+        if (!files.erase(fd))
+            return -9;
+        ++closed;
+        return 0;
     }
 };

@@ -1,6 +1,7 @@
 #pragma once
 #include "../Bridge.h"
 #include "Kernel.hpp"
+#include "Binder.hpp"
 #include "Handles.hpp"
 #include "../Filesystem/Mounts.hpp"
 #include <set>
@@ -35,6 +36,7 @@ struct Process : Machine {
     u64 pending = 0, waitRevision = 0;
     enum class Wait { None, IO, Timer, Child, Futex, Signal, Binder };
     Wait wait = Wait::None;
+    Binder::Reader binderReader{};
     u64 deadline = 0, wakeTime = 0, wallDeadline = 0;
     u64 now() const { return kernel->now(); }
     bool timeout() const { return deadline && now() >= deadline; }
