@@ -3,6 +3,12 @@
 #include <memory>
 #include <string>
 
+struct UTSNamespace {
+    static constexpr uint64_t flag = 0x04000000;
+    unsigned id = 1;
+    std::string hostname = "swiftmony", domain;
+};
+
 // Both names in a binding belong to the guest. A backing path identifies either
 // an image inode or an entry in Scratch. It is never a path in the iOS sandbox.
 struct MountNamespace {

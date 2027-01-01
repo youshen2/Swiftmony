@@ -25,6 +25,8 @@ s64 Process::cloneTask() {
         childTid = a.child;
         tls = a.tls;
     }
+    if ((flags & UTSNamespace::flag) && !(capabilities[0] & (1u << 21)))
+        return -1;
     if (kernel->tasks.size() >= 4096)
         return -11;
     bool thread = flags & 0x10000;
@@ -68,6 +70,8 @@ s64 Process::cloneTask() {
         child->directories = std::make_shared<Directories>(*directories);
     if (flags & 0x20000)
         child->copyNamespace();
+    if (flags & UTSNamespace::flag)
+        child->copyUTS();
     if (flags & 0x40000000)
         child->network = kernel->nextNamespace++;
     if (!thread) {

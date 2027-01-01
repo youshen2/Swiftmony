@@ -89,9 +89,9 @@ s64 Process::mountCall() {
     auto x = cpu.x;
     auto nr = x[8];
     if (nr == 97) {
-        if (x[0] & ~(0x200 | 0x400 | newMount | newNetwork))
+        if (x[0] & ~(0x200 | 0x400 | newMount | newNetwork | UTSNamespace::flag))
             return -22;
-        if ((x[0] & (newMount | newNetwork)) && !(capabilities[0] & (1 << 21)))
+        if ((x[0] & (newMount | newNetwork | UTSNamespace::flag)) && !(capabilities[0] & (1 << 21)))
             return -1;
         if (x[0] & (newMount | 0x200))
             directories = std::make_shared<Directories>(*directories);
@@ -99,6 +99,8 @@ s64 Process::mountCall() {
             table = std::make_shared<DescriptorTable>(*table);
         if (x[0] & newMount)
             copyNamespace();
+        if (x[0] & UTSNamespace::flag)
+            copyUTS();
         if (x[0] & newNetwork)
             network = kernel->nextNamespace++;
         return 0;
@@ -109,6 +111,10 @@ s64 Process::mountCall() {
         auto d = table->get((int)x[0]);
         if (!d)
             return -9;
+        if (d->utsNamespace && (!x[1] || x[1] == UTSNamespace::flag)) {
+            uts = d->utsNamespace;
+            return 0;
+        }
         if (!d->mountNamespace || (x[1] && x[1] != newMount))
             return -22;
         mounts = d->mountNamespace;

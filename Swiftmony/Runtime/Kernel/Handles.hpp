@@ -10,6 +10,7 @@ struct AudioOutput;
 struct InternetSocket;
 struct Ethernet;
 struct MountNamespace;
+struct UTSNamespace;
 using GuestHandle = std::shared_ptr<Descriptor>;
 struct Credential {
     int pid, uid, gid;
@@ -86,6 +87,7 @@ struct Descriptor {
     std::shared_ptr<VideoDecoder> decoder;
     std::shared_ptr<AudioOutput> audio;
     std::shared_ptr<MountNamespace> mountNamespace;
+    std::shared_ptr<UTSNamespace> utsNamespace;
     std::string directory;
     int flockType = 0;
     Descriptor(File file, int flags = 0, std::shared_ptr<Storage> data = nullptr)

@@ -93,6 +93,8 @@ File Process::procFile(const std::string &path, bool follow) {
         }
         return text(entries);
     }
+    if (path == "/proc/sys/kernel/hostname" || path == "/proc/sys/kernel/domainname")
+        return text((path.ends_with("/hostname") ? uts->hostname : uts->domain) + "\n", S_IFREG | 0644);
     if (path == "/proc/sys/kernel/osrelease")
         return text("5.10.0\n");
     if (path == "/proc/sys/kernel/cap_last_cap")
@@ -149,6 +151,8 @@ File Process::procFile(const std::string &path, bool follow) {
         return text(Ethernet::routes(t->network ? nullptr : kernel->ethernet.get()));
     if (name == "net/if_inet6")
         return text("00000000000000000000000000000001 01 80 10 80       lo\n");
+    if (name == "ns/uts")
+        return text("uts:[" + std::to_string(t->uts->id) + "]", follow ? S_IFREG | 0444 : S_IFLNK | 0777);
     if (name == "ns/mnt")
         return text("mnt:[" + std::to_string(t->mounts->id) + "]", follow ? S_IFREG | 0444 : S_IFLNK | 0777);
     if (name == "mounts")
@@ -266,6 +270,13 @@ File Process::procFile(const std::string &path, bool follow) {
 }
 
 s64 Process::writeProc(const std::string &path, std::string value) {
+    if (path == "/proc/sys/kernel/hostname" || path == "/proc/sys/kernel/domainname") {
+        if (!(capabilities[0] & (1u << 21)))
+            return -1;
+        (path.ends_with("/hostname") ? uts->hostname : uts->domain) =
+            value.substr(0, std::min<size_t>(64, value.find_first_of("\n\0", 0, 2)));
+        return value.size();
+    }
     auto [t, entry] = target(*this, path);
     if (t->pid != pid && uid != 0)
         return -13;
@@ -300,7 +311,16 @@ std::vector<File> Process::listProc(const std::string &path) {
                 add(std::to_string(id));
         return entries;
     }
-    if (path.starts_with("/proc/sys") || path == "/proc/dsmm")
+    if (path == "/proc/sys") {
+        add("kernel");
+        return entries;
+    }
+    if (path == "/proc/sys/kernel") {
+        for (auto name : {"osrelease", "cap_last_cap", "hostname", "domainname"})
+            add(name);
+        return entries;
+    }
+    if (path == "/proc/dsmm")
         return entries;
     auto [t, entry] = target(*this, path);
     if (entry == "task") {
@@ -320,6 +340,7 @@ std::vector<File> Process::listProc(const std::string &path) {
         add("if_inet6");
     } else if (entry == "ns") {
         add("mnt");
+        add("uts");
     } else if (entry == "attr") {
         for (auto name : {"current", "exec", "sockcreate", "fscreate"})
             add(name);

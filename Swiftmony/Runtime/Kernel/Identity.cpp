@@ -35,6 +35,25 @@ s64 Process::identityCall() {
         }
         return 0;
     }
+    case 160: {
+        char u[6][65] = {"Linux", "", "5.10.0", "Swiftmony", "aarch64", ""};
+        memcpy(u[1], uts->hostname.data(), uts->hostname.size());
+        memcpy(u[5], uts->domain.data(), uts->domain.size());
+        put(x[0], u, sizeof u);
+        return 0;
+    }
+    case 161:
+    case 162: {
+        if (!(capabilities[0] & (1u << 21)))
+            return -1;
+        if (x[1] > 64)
+            return -22;
+        std::string name(x[1], 0);
+        if (!transfer(x[0], name.data(), name.size(), false, Read))
+            return -14;
+        (x[8] == 161 ? uts->hostname : uts->domain) = name;
+        return 0;
+    }
     case 219: {
         // KEYCTL_GET_KEYRING_ID. Only guest identifiers are allocated.
         if (x[0] != 0)

@@ -89,10 +89,14 @@ s64 Process::filesCall() {
         auto d = std::make_shared<Descriptor>(std::move(f), flags, std::move(data));
         if (S_ISDIR(d->file.mode))
             d->directory = visible;
-        if (d->file.path.starts_with("/proc/") && d->file.path.ends_with("/ns/mnt")) {
+        if (d->file.path.starts_with("/proc/") && d->file.path.find("/ns/") != std::string::npos) {
             auto id = std::stoi(d->file.path.substr(6));
-            if (auto it = kernel->tasks.find(id); it != kernel->tasks.end())
-                d->mountNamespace = it->second->mounts;
+            if (auto it = kernel->tasks.find(id); it != kernel->tasks.end()) {
+                if (d->file.path.ends_with("/ns/mnt"))
+                    d->mountNamespace = it->second->mounts;
+                if (d->file.path.ends_with("/ns/uts"))
+                    d->utsNamespace = it->second->uts;
+            }
         }
         if (d->file.path == "/dev/binder")
             d->binderIndex = 0;
@@ -630,7 +634,7 @@ s64 Process::filesCall() {
                 return n;
             }
             if (d.file.path.starts_with("/proc/"))
-                return writeProc(d.file.path, s);
+                return (d.flags & 3) ? writeProc(d.file.path, s) : -9;
             if (d.writable()) {
                 auto &b = *d.bytes;
                 u64 offset = nr == 68 ? x[3] : (d.flags & 1024) ? b.length : d.offset;
@@ -1044,6 +1048,9 @@ s64 Process::syscall() {
     case 152:
     case 158:
     case 159:
+    case 160:
+    case 161:
+    case 162:
     case 167:
     case 219:
         return identityCall();
@@ -1149,11 +1156,6 @@ s64 Process::syscall() {
     }
     case 277:
         return configureFilter(x[0], x[1], x[2]);
-    case 160: {
-        char u[6][65] = {"Linux", "swiftmony", "5.10.0", "Swiftmony", "aarch64", ""};
-        put(x[0], u, sizeof u);
-        return 0;
-    }
     case 153:
     case 163:
     case 164:

@@ -96,6 +96,11 @@ struct Process : Machine {
     std::shared_ptr<MountNamespace> mounts = std::make_shared<MountNamespace>();
     std::shared_ptr<Directories> directories = std::make_shared<Directories>();
     unsigned network = 0;
+    std::shared_ptr<UTSNamespace> uts = std::make_shared<UTSNamespace>();
+    void copyUTS() {
+        uts = std::make_shared<UTSNamespace>(*uts);
+        uts->id = kernel->nextNamespace++;
+    }
     void copyNamespace();
     s64 mountCall();
     int pid = 1, tid = 1, vforkChild = 0;

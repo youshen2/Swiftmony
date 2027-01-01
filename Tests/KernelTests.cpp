@@ -98,6 +98,25 @@ static void keyringIds(const char *firmware) {
     assert(ring(child, -2, true) != process);
 }
 
+static void utsNames(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr u64 addr = Guest::buffer;
+    constexpr char path[] = "/proc/self/ns/uts";
+    p.put(addr, path, sizeof path);
+    auto fd = Guest::call(p, 56, -100, addr);
+    assert(fd >= 0 && Guest::call(p, 97, 0x04000000) == 0);
+    p.put(addr, "device", 6);
+    assert(Guest::call(p, 161, addr, 6) == 0);
+    assert(p.writeProc("/proc/sys/kernel/domainname", "local\n") == 6);
+    assert(Guest::call(p, 160, addr) == 0);
+    assert(p.stringAt(addr + 65) == "device" && p.stringAt(addr + 325) == "local");
+    assert(Guest::call(p, 268, fd, 0x04000000) == 0);
+    assert(Guest::call(p, 160, addr) == 0 && p.stringAt(addr + 65) == "swiftmony");
+    p.capabilities[0] = 0;
+    assert(Guest::call(p, 161, addr, 6) == -1);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2)
         return 2;
@@ -105,5 +124,6 @@ int main(int argc, char **argv) {
     scheduling(argv[1]);
     threadQoS(argv[1]);
     keyringIds(argv[1]);
+    utsNames(argv[1]);
     std::cout << "Guest kernel tests passed\n";
 }
