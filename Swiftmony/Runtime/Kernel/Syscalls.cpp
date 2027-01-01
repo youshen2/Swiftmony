@@ -938,11 +938,18 @@ s64 Process::filesCall() {
                 put(dest, b.data(), b.size());
                 return b.size();
             }
-            const auto &b = *contents(d);
-            if (offset >= b.length)
-                return 0;
-            u64 n = std::min<u64>(count, b.length - offset);
-            put(dest, b.bytes.data() + offset, n);
+            u64 n;
+            if (!d.bytes && d.file.readRange) {
+                auto chunk = d.file.readRange(offset, count);
+                n = chunk.size();
+                put(dest, chunk.data(), n);
+            } else {
+                const auto &b = *contents(d);
+                if (offset >= b.length)
+                    return 0;
+                n = std::min<u64>(count, b.length - offset);
+                put(dest, b.bytes.data() + offset, n);
+            }
             if (n && !d.eventFile)
                 notify(d.file.path, d.file.mode, 1);
             return n;

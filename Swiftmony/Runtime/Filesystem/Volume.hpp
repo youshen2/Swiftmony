@@ -13,6 +13,7 @@ struct File {
     uint64_t size;
     using Bytes = std::vector<uint8_t>;
     std::function<Bytes()> read;
+    std::function<Bytes(uint64_t offset, uint64_t count)> readRange;
 };
 
 struct Volume {

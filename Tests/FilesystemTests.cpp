@@ -2,6 +2,22 @@
 #include "Filesystem/SystemData.hpp"
 #include <unistd.h>
 
+static void firmwareReads(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto file = p.volume.lookup("/system/lib64/libc.so");
+    auto full = file.read();
+    auto fd = Guest::call(p, 56, -100, g.text(file.path.c_str()));
+    assert(fd >= 0 && full.size() > pageSize);
+    constexpr auto out = Guest::buffer + 128;
+    for (auto offset : {pageSize - 9, file.size / 2, file.size - 17, file.size}) {
+        auto count = std::min<u64>(file.size - offset, 2048);
+        assert(Guest::call(p, 67, fd, out, 2048, offset) == (s64)count);
+        assert(!memcmp(p.pointer(out, Read), full.data() + offset, count));
+    }
+    assert(Guest::call(p, 63, fd, out, 4) == 4 && p.get<u32>(out) == 0x464c457f);
+}
+
 static void hardLinks(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -152,6 +168,7 @@ static void pathResolution(const char *firmware) {
 }
 
 void filesystemTests(const char *firmware) {
+    firmwareReads(firmware);
     hardLinks(firmware);
     storageQuota(firmware);
     truncateFiles(firmware);

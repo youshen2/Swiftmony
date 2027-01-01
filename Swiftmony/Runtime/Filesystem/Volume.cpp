@@ -201,7 +201,7 @@ static bool e_node(Image &i, u64 nid, Node &o) {
 }
 struct Out {
     u8 *buf;
-    u64 cap, len;
+    u64 cap, len, offset = 0;
 };
 static bool put(Out &o, const u8 *p, u64 n) {
     if (n > o.cap - o.len)
@@ -258,8 +258,10 @@ static bool e_packed(Job &j, const Node &n, Out &o) {
             return true;
         if (end > n.size)
             end = n.size;
-        if (end <= start)
+        u64 first = std::max(start, o.offset), last = std::min(end, o.offset + o.cap);
+        if (last <= first)
             return true;
+        auto emit = [&](const u8 *bytes) { return put(o, bytes + (first - start), last - first); };
         u64 len = end - start;
         if (len > sizeof out)
             BAD("a piece of %llu bytes", (unsigned long long)len);
@@ -272,16 +274,19 @@ static bool e_packed(Job &j, const Node &n, Out &o) {
         if (plain) {
             if (len > 4096)
                 BAD("a plain piece of %llu bytes", (unsigned long long)len);
-            return put(o, s, len);
+            return emit(s);
         }
         while (s < se && !*s) {
             s++;
         }
         if (!lz4(s, se, out, (u32)len))
             BAD("a damaged piece");
-        return put(o, out, len);
+        return emit(out);
     };
-    for (u64 k = 0; k < total; k++) {
+    // A compressed extent may begin before the first page of a range.
+    // Look back at most one supported extent, skipping unrelated data blocks.
+    u64 begin = o.offset > sizeof out ? (o.offset - sizeof out) >> 12 : 0;
+    for (u64 k = begin; k < total; k++) {
         u32 type, ofs, b = 0;
         if (full) {
             u64 p = base + k * 8;
@@ -341,10 +346,12 @@ static bool e_packed(Job &j, const Node &n, Out &o) {
         if (type == 3 || ofs >= 4096)
             BAD("a kind of piece that is not known here");
         u64 at = (k << 12) + ofs;
-        if (!have && at)
+        if (!have && (begin ? at > o.offset : at != 0))
             BAD("the start is missing");
         if (!flush(at))
             return false;
+        if (o.len == o.cap)
+            return true;
         have = true;
         start = at;
         blk = b;
@@ -363,7 +370,9 @@ static bool e_data(Job &j, const Node &n, Out &o) {
     u64 tail = n.layout == 2 ? n.size & 4095 : 0, main = n.size - tail, at = n.a << 12;
     if ((main && (at > i.n || i.n - at < main)) || (tail && (n.b > i.n || i.n - n.b < tail)))
         BAD("data outside of the image");
-    return (!main || put_image(o, i, at, main)) && (!tail || put_image(o, i, n.b, tail));
+    if (o.offset < main && !put_image(o, i, at + o.offset, std::min(main - o.offset, o.cap)))
+        return false;
+    return o.len == o.cap || put_image(o, i, n.b + (o.offset + o.len - main), o.cap - o.len);
 }
 
 // ---- ext4 ----
@@ -546,13 +555,15 @@ struct Volume::Partition {
         return n;
     }
 
-    File::Bytes bytes(const Node &n) {
+    File::Bytes bytes(const Node &n, u64 offset = 0, u64 count = UINT64_MAX) {
         if (n.size > (S_ISDIR(n.mode) ? 16u : 128u) * 1024 * 1024)
             throw std::system_error(EFBIG, std::generic_category());
-        File::Bytes buf(n.size);
-        Out out{buf.data(), n.size, 0};
+        if (offset >= n.size || !count)
+            return {};
+        File::Bytes buf(std::min(n.size - offset, count));
+        Out out{buf.data(), buf.size(), 0, offset};
         j.err[0] = 0;
-        if (!data(j, n, out) || out.len != n.size)
+        if (!data(j, n, out) || out.len != out.cap)
             throw std::runtime_error(j.err[0] ? j.err : "文件数据不完整");
         return buf;
     }
@@ -693,8 +704,12 @@ std::optional<File> Volume::find(const std::string &path, bool follow) {
                 auto b = current.part->bytes(n);
                 target.assign(b.begin(), b.end());
             } else if (todo.empty()) {
-                return File{current.path, n.mode, n.size,
-                            [part = current.part, n] { return part->bytes(n); }};
+                File file{current.path, n.mode, n.size, [part = current.part, n] { return part->bytes(n); }};
+                if (!current.part->j.im.ext && S_ISREG(n.mode) && n.size >= 128 * 1024)
+                    file.readRange = [part = current.part, n](u64 offset, u64 count) {
+                        return part->bytes(n, offset, count);
+                    };
+                return file;
             } else {
                 if (!S_ISDIR(n.mode))
                     throw std::system_error(ENOTDIR, std::generic_category());
