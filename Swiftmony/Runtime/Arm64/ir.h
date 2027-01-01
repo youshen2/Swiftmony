@@ -112,7 +112,7 @@ enum {
      * guest register and NZCV as far as the allocator is concerned. */
     IRO_CALL1,              /* imm = guest pc, aux = insn word */
 
-    /* CPU-struct scalar access (TPIDR_EL0 and friends): 64-bit load/store at
+    /* CPU-struct scalar access: 32/64-bit load or 64-bit store at
      * a byte offset into the CPU struct. No flags, no faults. */
     IRO_CPULD,              /* dst, a = VREG_ZERO, imm = offsetof(CPU, ...) */
     IRO_CPUST,              /* dst = VREG_ZERO, a = src, imm = offset */

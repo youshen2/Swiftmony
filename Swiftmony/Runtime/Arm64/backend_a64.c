@@ -2324,9 +2324,9 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             emit_call1(be, o);
             break;
 
-        case IRO_CPULD: {                        /* dst = *(u64*)(CPU+imm) */
+        case IRO_CPULD: {
             int hd = ra_def(be, o->dst);
-            ei(e, enc_ldr(3, (unsigned)hd, 28, (unsigned)o->imm));
+            ei(e, enc_ldr(w ? 3 : 2, (unsigned)hd, 28, (unsigned)o->imm));
             break;
         }
         case IRO_CPUST: {

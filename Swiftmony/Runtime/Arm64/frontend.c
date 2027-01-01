@@ -1575,6 +1575,12 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
                  * and jit_exec1's return catches faults/halt anyway, so the
                  * block keeps going. The hot TLS/barrier cases are inline. */
                 unsigned rt = insn & 31;
+                if ((insn & 0xFFFFFFE0u) == 0xD53B4400u) {   /* MRS Xt, FPCR */
+                    if (rt != 31)
+                        ir_put(ir, IRO_CPULD, 0, (u8)rt, VREG_ZERO, 0, 0,
+                               offsetof(CPU, fpcr), 0);
+                    break;
+                }
                 if ((insn & 0xFFFFFFE0u) == 0xD53BD040u) {   /* MRS Xt, TPIDR_EL0 */
                     if (rt != 31)
                         ir_put(ir, IRO_CPULD, 1, (u8)rt, VREG_ZERO, 0, 0,
