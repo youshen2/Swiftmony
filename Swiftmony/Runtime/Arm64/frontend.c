@@ -579,7 +579,7 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
         unsigned ftype = (insn >> 22) & 3, o2 = (insn >> 10) & 3;
         if (((insn >> 24) & 0x1f) == 0x1e && ((insn >> 21) & 1) == 1 &&
             ((insn >> 10) & 0x3f) == 0) {
-            /* FP<->integer: FMOV bit moves, SCVTF/UCVTF, FCVTZS/FCVTZU */
+            /* FP<->integer: FMOV bit moves, SCVTF/UCVTF, FCVT to GPR */
             unsigned sf = insn >> 31, rmode = (insn >> 19) & 3;
             unsigned opcode = (insn >> 16) & 7;
             if (sf == 1 && ftype == 2 && rmode == 1 &&
@@ -594,11 +594,9 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
                        (opcode == 2 || opcode == 3) && rn != 31) {
                 vclass = VC_CVTIF;               /* SCVTF/UCVTF from gpr */
                 gsrc = rx(rn);
-            } else if (ftype <= 1 && rmode == 3 &&
-                       (opcode == 0 || opcode == 1)) {
-                vclass = VC_CVTFI;               /* FCVTZS/FCVTZU to gpr;
-                                                  * N/P/M/A modes stay helpers
-                                                  * (f_round is ties-away) */
+            } else if (ftype <= 1 && (opcode <= 1 ||
+                       (rmode == 0 && (opcode == 4 || opcode == 5)))) {
+                vclass = VC_CVTFI;               /* FCVT{N,P,M,Z,A}{S,U} */
                 gdst = rx(rd);
             }
         } else if ((ftype == 0 || ftype == 1) && ((insn >> 21) & 1) == 1) {

@@ -1628,10 +1628,12 @@ static void emit_vop(BE *be, const IROp *o) {
             if (vclass == VC_FCMP) materialize_flags(be);   /* fcmp clobbers */
             u32 w = insn & ~0x1Fu;               /* clear Rd */
             if (gpr_dst) {
-                if (o->dst == VREG_ZERO) break;
+                /* A conversion to ZR can still raise FPSR exceptions. */
+                if (o->dst == VREG_ZERO && vclass != VC_CVTFI) break;
                 vop_src(be, 0, rn);
                 w = (w & ~(0x1Fu << 5)) | (0u << 5) | 16;    /* Rn=v0, Rd=x16 */
                 ei(e, w);
+                if (o->dst == VREG_ZERO) break;
                 int hd = ra_def(be, o->dst);
                 ei(e, enc_mov(1, (unsigned)hd, 16));
                 break;

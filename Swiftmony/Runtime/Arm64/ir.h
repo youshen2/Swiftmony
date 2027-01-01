@@ -204,7 +204,7 @@ enum {
     VC_FMOVI,               /* scalar FMOV #imm (pattern in o->imm low half) */
     VC_FMOVG,               /* FMOV gpr<->fpr incl. Vn.D[1] forms */
     VC_CVTIF,               /* SCVTF/UCVTF gpr -> fp (a = gpr source) */
-    VC_CVTFI,               /* FCVTZS/FCVTZU fp -> gpr (dst = gpr) */
+    VC_CVTFI,               /* FCVT{N,P,M,Z,A}{S,U} fp -> gpr */
     VC_FCVT,                /* FCVT S<->D precision change */
     VC_S3S,                 /* AdvSIMD scalar 3-same integer, D-form only:
                              * ADD/SUB(0x10), CMGT/CMHI(0x06), CMGE/CMHS
