@@ -166,11 +166,17 @@ int Endpoint::route(const Bytes &query, Ethernet *ethernet) {
         };
         local(2, 8, std::array<uint8_t, 4>{127, 0, 0, 0});
         local(10, 128, std::array<uint8_t, 16>{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
-        if (ethernet && ethernet->assigned && (!family || family == 2)) {
+        if (ethernet && ethernet->up && ethernet->assigned && (!family || family == 2)) {
             Bytes body;
             append(body, Route{2, 0, 0, 0, 254, 3, 0, 1, 0});
             attribute(body, 4, 2u);
             attribute(body, 5, Ethernet::gateway);
+            reply(24, body);
+            body.clear();
+            append(body, Route{2, 24, 0, 0, 254, 2, 253, 1, 0});
+            attribute(body, 1, Ethernet::subnet);
+            attribute(body, 4, 2u);
+            attribute(body, 7, Ethernet::ip);
             reply(24, body);
         }
     } else if (ethernet && !dump && (request.type == 20 || request.type == 21) && request.length >= 24) {

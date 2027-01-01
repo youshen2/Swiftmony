@@ -12,6 +12,7 @@ struct Ethernet {
     static constexpr MAC mac{0x02, 0x53, 0x4d, 0x00, 0x02, 0x0f},
         gatewayMac{0x02, 0x53, 0x4d, 0x00, 0x02, 0x02};
     static constexpr IP ip{10, 0, 2, 15}, gateway{10, 0, 2, 2}, resolver{10, 0, 2, 3}, mask{255, 255, 255, 0};
+    static constexpr IP subnet{ip[0], ip[1], ip[2], 0};
     static constexpr uint32_t flags = 0x11043; // UP, BROADCAST, RUNNING, MULTICAST, LOWER_UP
     explicit Ethernet(Scratch &scratch);
     bool up = true, assigned = false;
@@ -23,8 +24,9 @@ struct Ethernet {
         }
     };
     Traffic rx, tx;
-    std::string statistic(const std::string &path) const;
+    std::string attribute(const std::string &path) const;
     static std::string devices(const Ethernet *ethernet);
+    static std::string routes(const Ethernet *ethernet);
     uint16_t nextPort = 49152;
     std::vector<std::weak_ptr<Endpoint>> listeners, packetSockets;
     void notify(uint32_t group, uint16_t type, const File::Bytes &body);

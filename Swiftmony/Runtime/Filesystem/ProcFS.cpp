@@ -145,6 +145,10 @@ File Process::procFile(const std::string &path, bool follow) {
         return text("", S_IFDIR | 0555);
     if (name == "net/dev")
         return text(Ethernet::devices(t->network ? nullptr : kernel->ethernet.get()));
+    if (name == "net/route")
+        return text(Ethernet::routes(t->network ? nullptr : kernel->ethernet.get()));
+    if (name == "net/if_inet6")
+        return text("00000000000000000000000000000001 01 80 10 80       lo\n");
     if (name == "ns/mnt")
         return text("mnt:[" + std::to_string(t->mounts->id) + "]", follow ? S_IFREG | 0444 : S_IFLNK | 0777);
     if (name == "mounts")
@@ -286,6 +290,8 @@ std::vector<File> Process::listProc(const std::string &path) {
             add(name);
     } else if (entry == "net") {
         add("dev");
+        add("route");
+        add("if_inet6");
     } else if (entry == "ns") {
         add("mnt");
     } else if (entry == "attr") {

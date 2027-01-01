@@ -707,7 +707,7 @@ s64 Process::filesCall() {
         auto read = [&](u64 dest, u64 count, u64 offset) -> u64 {
             if (d.control && !offset) {
                 auto data = kernel->ethernet && d.file.path.starts_with("/sys/devices/virtual/net/")
-                                ? kernel->ethernet->statistic(d.file.path)
+                                ? kernel->ethernet->attribute(d.file.path)
                                 : readControl(d.file.path);
                 d.bytes = std::make_shared<Storage>(File::Bytes(data.begin(), data.end()));
             }

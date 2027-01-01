@@ -17,24 +17,29 @@ Ethernet::Ethernet(Scratch &scratch) {
         scratch.putText("/sys/class/net/" + name, "../../devices/virtual/net/" + name, S_IFLNK | 0777);
         scratch.putText(path + "/subsystem", "../../../../class/net", S_IFLNK | 0777);
         scratch.putText(path + "/address", wan ? "02:53:4d:00:02:0f\n" : "00:00:00:00:00:00\n");
-        scratch.putText(path + "/flags", wan ? "0x1003\n" : "0x9\n");
         scratch.putText(path + "/type", wan ? "1\n" : "772\n");
         scratch.putText(path + "/mtu", wan ? "1500\n" : "65536\n");
-        scratch.putText(path + "/operstate", wan ? "up\n" : "unknown\n");
-        scratch.putText(path + "/carrier", "1\n");
         scratch.putText(path + "/ifindex", wan ? "2\n" : "1\n");
         scratch.putText(path + "/uevent", "INTERFACE=" + name + "\nIFINDEX=" + (wan ? "2\n" : "1\n"));
         scratch.nodes[path + "/statistics"] = {S_IFDIR | 0555, {}};
-        for (auto field : {"rx_packets", "rx_bytes", "tx_packets", "tx_bytes"}) {
-            auto &node = scratch.nodes[path + "/statistics/" + field];
+        for (auto field : {"flags", "operstate", "carrier", "statistics/rx_packets", "statistics/rx_bytes",
+                           "statistics/tx_packets", "statistics/tx_bytes"}) {
+            auto &node = scratch.nodes[path + "/" + field];
             node.mode = S_IFREG | 0444;
             node.control = true;
         }
     }
 }
 
-std::string Ethernet::statistic(const std::string &path) const {
-    if (path.find("/lo/") != path.npos)
+std::string Ethernet::attribute(const std::string &path) const {
+    bool lo = path.find("/lo/") != path.npos;
+    if (path.ends_with("/flags"))
+        return lo ? "0x9\n" : up ? "0x1003\n" : "0x1002\n";
+    if (path.ends_with("/operstate"))
+        return lo ? "unknown\n" : up ? "up\n" : "down\n";
+    if (path.ends_with("/carrier"))
+        return lo || up ? "1\n" : "0\n";
+    if (lo)
         return "0\n";
     const auto &counter = path.find("/rx_") != path.npos ? rx : tx;
     return std::to_string(path.ends_with("_bytes") ? counter.bytes : counter.packets) + "\n";
@@ -51,6 +56,26 @@ std::string Ethernet::devices(const Ethernet *ethernet) {
     row("lo", {}, {});
     if (ethernet)
         row("eth0", ethernet->rx, ethernet->tx);
+    return out.str();
+}
+
+std::string Ethernet::routes(const Ethernet *ethernet) {
+    std::ostringstream out;
+    out << "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+    if (ethernet && ethernet->up && ethernet->assigned) {
+        // /proc/net/route prints the IPv4 bytes as native little-endian words.
+        auto address = [&](IP ip) {
+            for (auto it = ip.rbegin(); it != ip.rend(); ++it)
+                out << std::hex << std::uppercase << std::setfill('0') << std::setw(2) << unsigned(*it);
+        };
+        out << "eth0\t00000000\t";
+        address(gateway);
+        out << "\t0003\t0\t0\t0\t00000000\t0\t0\t0\neth0\t";
+        address(subnet);
+        out << "\t00000000\t0001\t0\t0\t0\t";
+        address(mask);
+        out << "\t0\t0\t0\n";
+    }
     return out.str();
 }
 
