@@ -5,13 +5,19 @@
 namespace {
 constexpr int absX = 0, absY = 1, slot = 47, posX = 53, posY = 54, tracking = 57;
 constexpr int touchKey = 330;
-constexpr const char *names[] = {"Swiftmony Touchscreen", "Swiftmony Buttons", "Swiftmony Keyboard"};
+constexpr const char *names[] = {"Swiftmony Touchscreen", "Swiftmony Buttons", "Swiftmony Keyboard",
+                                 "Swiftmony Mouse"};
 constexpr const char *capabilities[] = {
     "PROP=2\nEV=b\nKEY=400 0 0 0 0 0\nABS=260800000000003\n",
     "PROP=0\nEV=3\nKEY=100040000000 1e000000000000 0\n",
     "PROP=0\nEV=100003\nKEY=6080ffffffffffff fffffffffffffffe\n",
+    "PROP=0\nEV=7\nKEY=1f0000 0 0 0 0\nREL=1943\n",
 };
-bool button(int key) { return (key >= 113 && key <= 116) || key == 158 || key == 172; }
+int keyDevice(int key) {
+    if (key >= 0x110)
+        return 3;
+    return ((key >= 113 && key <= 116) || key == 158 || key == 172) ? 1 : 2;
+}
 } // namespace
 
 // USB HID usage page 0x07 (UIKey.keyCode) to Linux EV_KEY. Preserve
@@ -116,8 +122,10 @@ void Kernel::deliverInput() {
         for (auto &weak : inputs)
             if (auto input = weak.lock(); input && input->index == index)
                 input->disconnected = true;
-        for (int k = 1; k < 256; ++k)
-            if (!button(k))
+        if (index == 3)
+            d.wheelX = d.wheelY = 0;
+        for (int k = 1; k < (int)d.pressed.size(); ++k)
+            if (keyDevice(k) == index)
                 d.pressed.reset(k);
         fs.nodes.erase(node);
         fs.nodes.erase("/sys/class/input/input" + id);
@@ -134,15 +142,28 @@ void Kernel::deliverInput() {
             connect(item.code, item.down);
             continue;
         }
-        const bool key = item.kind == SMDevice::Input::Key;
-        int index = !key ? 0 : button(item.code) ? 1 : 2;
-        auto &contact = d.contacts[key ? 0 : item.code];
-        bool start = contact.id < 0;
-        if (key) {
-            if (index == 2 && !fs.nodes.contains("/dev/input/event2"))
-                continue;
+        using Input = SMDevice::Input;
+        const int index = item.kind == Input::Touch ? 0 : item.kind == Input::Key ? keyDevice(item.code) : 3;
+        if ((index == 2 && !fs.nodes.contains("/dev/input/event2")) ||
+            (index == 3 && !fs.nodes.contains("/dev/input/event3")))
+            continue;
+        bool start = false;
+        int horizontal = 0, vertical = 0;
+        if (item.kind == Input::Key) {
             d.pressed.set(item.code, item.down);
-        } else {
+        } else if (item.kind == Input::Scroll) {
+            // Accumulate partial detents once per device, independent of the
+            // number of evdev readers. Legacy clients still receive REL_WHEEL.
+            auto detents = [](int &remainder, int delta) {
+                auto value = (s64)remainder + delta;
+                remainder = (int)(value % 120);
+                return (int)(value / 120);
+            };
+            horizontal = detents(d.wheelX, item.x);
+            vertical = detents(d.wheelY, item.y);
+        } else if (item.kind == Input::Touch) {
+            auto &contact = d.contacts[item.code];
+            start = contact.id < 0;
             if (start && !item.down)
                 continue;
             d.currentSlot = item.code;
@@ -176,14 +197,28 @@ void Kernel::deliverInput() {
                 input->queue.clear();
                 send(0, 3, 0);
             }
-            if (key)
+            if (item.kind == Input::Key)
                 send(1, item.code, item.down);
-            else {
+            else if (item.kind == Input::Motion) {
+                if (item.x)
+                    send(2, 0, item.x);
+                if (item.y)
+                    send(2, 1, item.y);
+            } else if (item.kind == Input::Scroll) {
+                if (horizontal)
+                    send(2, 6, horizontal);
+                if (vertical)
+                    send(2, 8, vertical);
+                if (item.x)
+                    send(2, 12, item.x);
+                if (item.y)
+                    send(2, 11, item.y);
+            } else {
                 if ((start && d.touching == 1) || (!item.down && !d.touching))
                     send(1, touchKey, item.down);
                 send(3, slot, item.code);
                 if (start || !item.down)
-                    send(3, tracking, contact.id);
+                    send(3, tracking, d.contacts[item.code].id);
                 if (item.down) {
                     send(3, posX, item.x);
                     send(3, posY, item.y);
@@ -219,7 +254,7 @@ s64 Process::inputCall(Descriptor &d) {
         return n * size;
     }
     auto &s = *kernel->device;
-    bool touch = stream.index == 0, keyboard = stream.index == 2;
+    bool touch = stream.index == 0, keyboard = stream.index == 2, mouse = stream.index == 3;
     u32 op = x[1] & 255, length = (x[1] >> 16) & 0x3fff;
     std::array<u32, 32> bits{};
     auto bit = [&](int k) { bits[k / 32] |= 1u << (k % 32); };
@@ -289,8 +324,8 @@ s64 Process::inputCall(Descriptor &d) {
         if (touch && s.touching)
             bit(touchKey);
         if (!touch)
-            for (int k = 1; k < 256; ++k)
-                if (button(k) != keyboard && s.pressed.test(k))
+            for (int k = 1; k < (int)s.pressed.size(); ++k)
+                if (keyDevice(k) == stream.index && s.pressed.test(k))
                     bit(k);
         break;
     case 0x19:
@@ -304,6 +339,8 @@ s64 Process::inputCall(Descriptor &d) {
             bit(3);
         if (keyboard)
             bit(20);
+        if (mouse)
+            bit(2);
         break;
     case 0x21:
         if (touch)
@@ -314,9 +351,17 @@ s64 Process::inputCall(Descriptor &d) {
             bit(119);
             bit(125);
             bit(126);
+        } else if (mouse) {
+            for (int k = 0x110; k <= 0x114; ++k)
+                bit(k);
         } else
             for (int k : {113, 114, 115, 116, 158, 172})
                 bit(k);
+        break;
+    case 0x22:
+        if (mouse)
+            for (int axis : {0, 1, 6, 8, 11, 12})
+                bit(axis);
         break;
     case 0x23:
         if (touch)

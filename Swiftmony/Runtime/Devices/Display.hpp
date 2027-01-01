@@ -19,7 +19,7 @@ struct SMDevice {
     bool audio = false;
     File::Bytes front, back;
     struct Input {
-        enum Kind { Touch, Key, Connection } kind;
+        enum Kind { Touch, Key, Connection, Motion, Scroll } kind;
         uint16_t code;
         bool down;
         int x = 0, y = 0;
@@ -38,7 +38,8 @@ struct SMDevice {
     };
     std::array<Contact, SMMaxTouches> contacts;
     int currentSlot = 0, primarySlot = 0, nextContact = 0, touching = 0;
-    std::bitset<256> pressed;
+    std::bitset<0x115> pressed;
+    int wheelX = 0, wheelY = 0;
     bool present(Process &p, const panel::Frame &frame);
     void bootEvent(const std::string &line);
     void update(const Kernel &kernel);

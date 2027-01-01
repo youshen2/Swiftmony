@@ -34,6 +34,10 @@ enum { SMMaxTouches = 10 };
 void sm_device_contact(SMDevice *device, uint8_t slot, float x, float y, bool down);
 void sm_device_key(SMDevice *device, uint16_t code, bool down);
 void sm_device_keyboard(SMDevice *device, bool connected);
+void sm_device_mouse(SMDevice *device, bool connected);
+void sm_device_motion(SMDevice *device, int32_t dx, int32_t dy);
+// Linux high-resolution wheel units. One detent equals 120.
+void sm_device_scroll(SMDevice *device, int32_t horizontal, int32_t vertical);
 uint16_t sm_keyboard_code(uint16_t hidUsage);
 uint16_t sm_keyboard_character(uint8_t character, bool *shift);
 char *sm_boot(SMDevice *device, const char *directory, const char *model, const char *serial,

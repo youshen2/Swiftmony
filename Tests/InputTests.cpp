@@ -105,7 +105,36 @@ static void keyboard(const char *firmware) {
     assert(!pressed(open(), 42) && pressed(buttons, 172));
 }
 
+static void mouse(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr auto addr = Guest::buffer;
+    sm_device_mouse(&g.device, true);
+    g.kernel.deliverInput();
+    auto fd = Guest::call(p, 56, -100, g.text("/dev/input/event3"), 0x800);
+    assert(fd >= 0 && Guest::call(p, 29, fd, 0x80084522, addr) == 8);
+    assert(p.get<u64>(addr) == 0x1943);
+    sm_device_motion(&g.device, -8, 12);
+    sm_device_key(&g.device, 0x110, true);
+    sm_device_scroll(&g.device, 0, 70);
+    sm_device_scroll(&g.device, -120, 50);
+    g.kernel.deliverInput();
+    auto batch = events(g, (int)fd);
+    assert(batch.size() == 12);
+    assert(batch[0].type == 2 && batch[0].code == 0 && batch[0].value == -8);
+    assert(batch[1].code == 1 && batch[1].value == 12);
+    assert(batch[3].type == 1 && batch[3].code == 0x110 && batch[3].value == 1);
+    assert(batch[5].code == 11 && batch[5].value == 70);
+    assert(batch[7].code == 6 && batch[7].value == -1);
+    assert(batch[8].code == 8 && batch[8].value == 1);
+    assert(Guest::call(p, 29, fd, 0x80604518, addr) == 96 && p.get<u8>(addr + 34) == 1);
+    sm_device_mouse(&g.device, false);
+    g.kernel.deliverInput();
+    assert(Guest::call(p, 63, fd, addr, 24) == -19);
+}
+
 void inputTests(const char *firmware) {
     contacts(firmware);
     keyboard(firmware);
+    mouse(firmware);
 }

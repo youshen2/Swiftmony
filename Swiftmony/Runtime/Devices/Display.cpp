@@ -31,6 +31,18 @@ void sm_device_keyboard(SMDevice *device, bool connected) {
     device->enqueue({SMDevice::Input::Connection, 2, connected});
 }
 
+void sm_device_mouse(SMDevice *device, bool connected) {
+    device->enqueue({SMDevice::Input::Connection, 3, connected});
+}
+void sm_device_motion(SMDevice *device, int32_t dx, int32_t dy) {
+    if (dx || dy)
+        device->enqueue({SMDevice::Input::Motion, 0, false, dx, dy});
+}
+void sm_device_scroll(SMDevice *device, int32_t horizontal, int32_t vertical) {
+    if (horizontal || vertical)
+        device->enqueue({SMDevice::Input::Scroll, 0, false, horizontal, vertical});
+}
+
 void SMDevice::enqueue(Input item) {
     std::lock_guard guard(lock);
     // Keep the initial contact, then fold consecutive moves. Hotplug and key
