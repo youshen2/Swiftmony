@@ -35,7 +35,20 @@ static const u8 pool[] = { 19, 20, 21, 22, 23, 24,
 #define OFF_NZCV   ((s32)offsetof(CPU, nzcv))
 #define OFF_ICOUNT ((s32)offsetof(CPU, icount))
 
+/* One probe per memory op or fused run. Only misses leave the straight-line
+ * path. The helper needs the register homes as they were at the probe. */
+typedef struct {
+    const IROp *op;
+    u8 *branch;
+    const u8 *resume;
+    s64 lo;
+    int count;
+    s8 v2h[VREG_N], vv2h[32];
+    u8 dirty[VREG_N], vdirty[32];
+} MemoryExit;
+
 typedef struct BE {
+    MemoryExit *next_exit;
     Emit *e;
     JitEnv *env;
     JBlock *b;
@@ -540,6 +553,19 @@ static u8 *probe_data(Emit *e, int need) {
     return cbnz_fwd(e, 1, 0);
 }
 
+static void defer_memory(BE *be, u8 *branch, const IROp *op, int count, s64 lo) {
+    MemoryExit *m = be->next_exit++;
+    m->branch = branch;
+    m->resume = be->e->rx;
+    m->op = op;
+    m->count = count;
+    m->lo = lo;
+    memcpy(m->v2h, be->v2h, sizeof m->v2h);
+    memcpy(m->dirty, be->dirty, sizeof m->dirty);
+    memcpy(m->vv2h, be->vv2h, sizeof m->vv2h);
+    memcpy(m->vdirty, be->vdirty, sizeof m->vdirty);
+}
+
 /* Inline memory op (mirrors backend_x86_64.c). Fast path = probe + access
  * only: operands and results live in allocated host registers and no guest
  * state is written. The slow branch carries the whole cost: it stores every
@@ -623,37 +649,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
             }
         }
     }
-    u8 *done = b_fwd(e);
-
-    /* ---- slow path ---- */
-    fwd_here(e, miss);
-    slow_store_dirty(be);                         /* dirty bits kept: above */
-    unsigned hoff;
-    if (o->op == IRO_ST) {
-        ei(e, enc_mov(1, 2, (unsigned)hb));       /* x2 = value (hb: pool) */
-        ei(e, enc_mov(1, 0, 28));                 /* x0 = CPU* ; x1 = va */
-        emit_imm64(e, 3, o->imm2pc);
-        ei(e, enc_movz(0, 4, desc & 0xffff, 0));
-        if (desc >> 16) ei(e, enc_movk(0, 4, desc >> 16, 1));
-        hoff = (unsigned)offsetof(JitEnv, helper_st);
-    } else {
-        ei(e, enc_mov(1, 0, 28));                 /* x0 = CPU* ; x1 = va */
-        emit_imm64(e, 2, o->imm2pc);
-        ei(e, enc_movz(0, 3, desc & 0xffff, 0));
-        if (desc >> 16) ei(e, enc_movk(0, 3, desc >> 16, 1));
-        hoff = o->op == IRO_LD ? (unsigned)offsetof(JitEnv, helper_ld)
-             : o->op == IRO_LDV ? (unsigned)offsetof(JitEnv, helper_ldv)
-                                : (unsigned)offsetof(JitEnv, helper_stv);
-    }
-    ei(e, enc_ldr(3, 16, 27, hoff));
-    call_helper(e);
-    u8 *ok = cbz_fwd(e, 0, 0);                    /* cbz w0, ok (no fault) */
-    exit_plain(be, o->icnt);                      /* all dirty state stored */
-    fwd_here(e, ok);
-    slow_reload_clobbered(be);                    /* helper ate x9-x15 */
-    if (o->op == IRO_LD && o->dst != VREG_ZERO)
-        ld_home(be, 16, o->dst);                  /* helper committed to home */
-    fwd_here(e, done);
+    defer_memory(be, miss, o, 1, (s64)o->imm);
 
     /* ---- merge: commit a load to its register ---- */
     if (o->op == IRO_LD && o->dst != VREG_ZERO) {
@@ -733,48 +729,63 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
             if (sign) ei(e, enc_sbfm(is64, rt, rt, 0, (1u << szl) * 8 - 1));
         }
     }
-    u8 *done = b_fwd(e);
-
-    /* ---- bail: the helpers, in program order ---- */
-    fwd_here(e, miss);
-    slow_store_dirty(be);
-    ei(e, enc_str(3, 1, 27, FUSE_VA_SLOT));
-    for (int t = 0; t < k; t++) {
-        const IROp *p = &ir->ops[i + t];
-        u64 d = (u64)((s64)p->imm - lo);
-        ei(e, enc_ldr(3, 1, 27, FUSE_VA_SLOT));
-        if (d) enc_addsub_imm(e, 0, 1, 1, d);
-        ei(e, enc_mov(1, 0, 28));                 /* x0 = CPU* */
-        if (is_st) {
-            ld_home(be, 2, p->b);                 /* homes are current */
-            emit_imm64(e, 3, p->imm2pc);
-            ei(e, enc_movz(0, 4, p->aux & 0xffff, 0));
-            if (p->aux >> 16) ei(e, enc_movk(0, 4, p->aux >> 16, 1));
-        } else {
-            emit_imm64(e, 2, p->imm2pc);
-            ei(e, enc_movz(0, 3, p->aux & 0xffff, 0));
-            if (p->aux >> 16) ei(e, enc_movk(0, 3, p->aux >> 16, 1));
-        }
-        ei(e, enc_ldr(3, 16, 27,
-                      is_st ? (unsigned)offsetof(JitEnv, helper_st)
-                            : (unsigned)offsetof(JitEnv, helper_ld)));
-        call_helper(e);
-        u8 *okk = cbz_fwd(e, 0, 0);
-        exit_plain(be, p->icnt);
-        fwd_here(e, okk);
-        if (p->aux & MDESC_PAIRBIT) ++t;
-    }
-    slow_reload_clobbered(be);
-    if (!is_st)
-        for (int t = 0; t < k; t++)               /* helpers committed home */
-            if (hd[t] >= 0)
-                v_load_into(be, ir->ops[i + t].dst, hd[t]);
-    fwd_here(e, done);
-
+    defer_memory(be, miss, o, k, lo);
     if (!is_st)
         for (int t = 0; t < k; t++)
             if (hd[t] >= 0) be->dirty[ir->ops[i + t].dst] = 1;
     be->fl = FL_MEM;
+}
+
+/* Append after the block's exits. x1 still holds the address from the
+ * probe. A fused run preserves it across helper calls in program order. */
+static void emit_memory_exit(BE *be, const MemoryExit *m) {
+    Emit *e = be->e;
+    fwd_here(e, m->branch);
+    memcpy(be->v2h, m->v2h, sizeof m->v2h);
+    memcpy(be->dirty, m->dirty, sizeof m->dirty);
+    memcpy(be->vv2h, m->vv2h, sizeof m->vv2h);
+    memcpy(be->vdirty, m->vdirty, sizeof m->vdirty);
+    slow_store_dirty(be);
+    if (m->count > 1) ei(e, enc_str(3, 1, 27, FUSE_VA_SLOT));
+    for (int i = 0; i < m->count; ++i) {
+        const IROp *o = m->op + i;
+        if (m->count > 1) {
+            u64 d = (u64)((s64)o->imm - m->lo);
+            if (i) ei(e, enc_ldr(3, 1, 27, FUSE_VA_SLOT));
+            if (d) enc_addsub_imm(e, 0, 1, 1, d);
+        }
+        ei(e, enc_mov(1, 0, 28));                 /* x0 = CPU* */
+        unsigned arg, hoff;
+        if (o->op == IRO_ST) {
+            ld_home(be, 2, o->b);                 /* homes are current */
+            arg = 3;
+            hoff = (unsigned)offsetof(JitEnv, helper_st);
+        } else {
+            arg = 2;
+            hoff = o->op == IRO_LD ? (unsigned)offsetof(JitEnv, helper_ld)
+                 : o->op == IRO_LDV ? (unsigned)offsetof(JitEnv, helper_ldv)
+                                    : (unsigned)offsetof(JitEnv, helper_stv);
+        }
+        emit_imm64(e, arg, o->imm2pc);
+        ei(e, enc_movz(0, arg + 1, o->aux & 0xffff, 0));
+        if (o->aux >> 16) ei(e, enc_movk(0, arg + 1, o->aux >> 16, 1));
+        ei(e, enc_ldr(3, 16, 27, hoff));
+        call_helper(e);
+        u8 *ok = cbz_fwd(e, 0, 0);
+        exit_plain(be, o->icnt);
+        fwd_here(e, ok);
+        if (o->aux & MDESC_PAIRBIT) ++i;
+    }
+    slow_reload_clobbered(be);
+    if (m->op->op == IRO_LD) {
+        for (int i = 0; i < m->count; ++i) {
+            int dst = m->op[i].dst;
+            if (dst == VREG_ZERO) continue;
+            int h = m->count == 1 ? 16 : be->v2h[dst];
+            if (!is_caller_saved(h)) v_load_into(be, dst, h);
+        }
+    }
+    b_to(e, m->resume);
 }
 
 /* ---- inline vector / scalar FP (IRO_VOP; exec_fpsimd.c is the reference).
@@ -1812,8 +1823,11 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
 static int emit_op(BE *be, const IRBlock *ir, int i);
 
 int be_emit_block(Emit *e, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
+    /* ir->n is bounded by IR_MAX_OPS and includes a terminal branch. */
+    MemoryExit exits[ir->n];
     BE be;
     memset(&be, 0, sizeof be);
+    be.next_exit = exits;
     be.e = e;
     be.env = env;
     be.b = b;
@@ -1835,6 +1849,8 @@ int be_emit_block(Emit *e, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
     emit_imm64(e, 16, b->pc);
     ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
     exit_plain(&be, 0);
+    for (MemoryExit *m = exits; m != be.next_exit && !e->overflow; ++m)
+        emit_memory_exit(&be, m);
     return e->overflow ? -1 : 0;
 }
 
