@@ -210,6 +210,26 @@ static void binderWaits(const char *firmware) {
     auto fd = Guest::call(p, 56, -100, g.text("/dev/binder"), 2);
     assert(fd >= 0);
     constexpr u64 addr = Guest::buffer;
+    // A poll gains interest in Binder even through a nested epoll set.
+    auto outer = Guest::call(p, 20);
+    auto inner = Guest::call(p, 20);
+    u64 mask[] = {1, 7};
+    p.put(addr, mask, sizeof mask);
+    assert(Guest::call(p, 21, outer, 1, inner, addr) == 0);
+    Guest::call(p, 22, outer, addr + 32, 1, -1);
+    ++g.kernel.binderRevision;
+    assert(p.wait == Process::Wait::IO && p.waitRevision == p.waitToken());
+    p.finishWait(-4);
+    assert(Guest::call(p, 21, inner, 1, fd, addr) == 0);
+    Guest::call(p, 22, outer, addr + 32, 1, -1);
+    auto &queue = g.kernel.binder(0).peers[p.pid].queue;
+    queue.push_back({0x7206});
+    ++g.kernel.binderRevision;
+    assert(p.wait == Process::Wait::IO && p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.cpu.x[0] == 1 && p.get<u64>(addr + 40) == 7);
+    queue.clear();
+
     u64 request[] = {0, 0, 0, 64, 0, addr + 64};
     p.put(addr, request, sizeof request);
     Guest::call(p, 29, fd, 0xc0306201, addr);

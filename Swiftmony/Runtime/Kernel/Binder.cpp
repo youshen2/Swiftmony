@@ -251,8 +251,11 @@ u32 Binder::transact(Process &p, Thread &t, Transaction tx, bool reply, u64 extr
         if (!file)
             return -1;
         int n = receiver->addFile(file, 0x80000);
-        if (n >= 0)
+        if (n >= 0) {
+            if (transferred.empty())
+                ++p.kernel->revision;
             transferred.push_back(n);
+        }
         return n;
     };
     // Object offsets are guest-controlled, and may only name objects in this parcel.
@@ -379,7 +382,6 @@ u32 Binder::transact(Process &p, Thread &t, Transaction tx, bool reply, u64 extr
     if (reply || oneWay)
         t.queue.push_back({Complete});
     ++p.kernel->transactions;
-    ++p.kernel->revision;
     return 0;
 }
 
@@ -489,7 +491,6 @@ s64 Binder::write(Process &p, Thread &t, u64 buffer, u64 length, u64 &used) {
             return -22;
         }
     }
-    ++p.kernel->revision;
     return 0;
 }
 
@@ -586,6 +587,9 @@ s64 Binder::ioctl(Process &p, u32 command, u64 address, bool nonblock) {
         if (b.writeDone > b.writeSize || b.readDone > b.readSize || b.writeSize > (8 << 20) ||
             b.readSize > (8 << 20))
             return -22;
+        // Count even a blocking write/read. The write may have queued work
+        // before the caller goes to sleep waiting for its reply.
+        ++p.kernel->binderRevision;
         s64 result = 0;
         if (b.writeDone < b.writeSize)
             result = write(p, thread, b.writeBuffer, b.writeSize, b.writeDone);

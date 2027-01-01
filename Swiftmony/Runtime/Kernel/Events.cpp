@@ -44,8 +44,10 @@ int Process::ready(const GuestHandle &h) {
             return 0;
         return group->children.contains(h->observedPid) ? In : In | Hangup;
     }
-    if (h->binderIndex >= 0)
+    if (h->binderIndex >= 0) {
+        pollsBinder = true;
         return kernel->binder(h->binderIndex).readable(*this) ? In : 0;
+    }
     if (h->input)
         return h->input->disconnected ? Error | Hangup : h->input->queue.empty() ? 0 : In;
     if (h->notifications)

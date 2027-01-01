@@ -56,6 +56,7 @@ void Process::dispatch() {
     if (wait == Wait::Binder)
         binderReader.thread->sleeping = false;
     wait = Wait::None;
+    pollsBinder = false;
     wakeTime = wallDeadline = 0;
     auto nr = cpu.x[8];
     s64 result;
@@ -87,7 +88,7 @@ void Process::dispatch() {
         case 29:
             // A synchronous graphics command changes no descriptor readiness.
             // A frame can issue hundreds of these between two real I/O events.
-            if (cpu.x[1] == gpu::Dispatch)
+            if (cpu.x[1] == gpu::Dispatch || cpu.x[1] == 0xc0306201) // BINDER_WRITE_READ has its own token
                 break;
             [[fallthrough]];
         case 21:
@@ -129,7 +130,7 @@ void Process::dispatch() {
             break;
         }
     } else
-        waitRevision = kernel->revision;
+        waitRevision = waitToken();
 }
 
 void Process::terminate(int code, bool all) {
@@ -234,7 +235,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                 if (p.pending || p.group->pending)
                     p.deliverSignal();
                 if (!p.exited && p.wait != Process::Wait::None) {
-                    bool changed = p.waitRevision != revision;
+                    bool changed = p.waitRevision != p.waitToken();
                     if (p.timeout() || (p.wallDeadline && p.wallDeadline <= wall)) {
                         if (p.wait == Process::Wait::Futex)
                             p.finishWait(-110);
@@ -246,7 +247,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                         if (p.binderReader.ready(p.table->closed))
                             p.dispatch();
                         else
-                            p.waitRevision = revision;
+                            p.waitRevision = p.waitToken();
                     } else if ((changed && p.wait != Process::Wait::Timer && p.wait != Process::Wait::Futex &&
                                 (p.wait != Process::Wait::Signal || p.cpu.x[8] == 137)) ||
                                (p.wakeTime && p.wakeTime <= now()))

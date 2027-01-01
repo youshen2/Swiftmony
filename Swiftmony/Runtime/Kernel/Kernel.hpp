@@ -103,7 +103,7 @@ struct Kernel {
     bool streaming = false;
     int nextId = 2, nextRing = 1;
     unsigned nextNamespace = 2, nextMount = 1;
-    u64 instructions = 0, revision = 1;
+    u64 instructions = 0, revision = 1, binderRevision = 0;
     std::array<u64, Processor::count> busyTime{};
     size_t logged = 0;
     u64 elapsed = 0;
