@@ -199,6 +199,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
     unsigned groups = 0;
     int code = 0;
     u64 nextStats = 0;
+    constexpr u64 period = 1000000000 / SMDevice::mode.frequency;
     u64 lastTick = clock_gettime_nsec_np(CLOCK_MONOTONIC), lastElapsed = elapsed, credit = 0;
     while (!tasks.empty()) {
         if (device->inputReady)
@@ -229,6 +230,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
         bool active = false, haveExit = false;
         u64 next = now() + 10000000;
         u64 wall = clock(0), nextWall = UINT64_MAX;
+        u64 roundStart = clock_gettime_nsec_np(CLOCK_MONOTONIC), resume = UINT64_MAX;
         for (auto *ptr : round) {
             auto &p = *ptr;
             int tid = p.tid;
@@ -262,6 +264,13 @@ void Kernel::run(std::unique_ptr<Process> root) {
                         p.dispatch();
                 }
                 if (!p.exited && p.wait == Process::Wait::None) {
+                    // During interaction, give CPU-bound background threads
+                    // one slice per refresh. A new IPC dependency or priority
+                    // donation makes a deferred thread eligible immediately.
+                    if (p.deferForInput(roundStart)) {
+                        resume = std::min(resume, p.backgroundUntil);
+                        continue;
+                    }
                     active = true;
                     unsigned core = p.processor();
                     p.sliceStart = p.cpu.icount;
@@ -269,6 +278,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     activeCPU = &p;
                     p.runSlice();
                     activeCPU = nullptr;
+                    p.backgroundUntil = p.wait == Process::Wait::None && !p.yielded ? roundStart + period : 0;
                     instructions += p.cpu.icount - p.sliceStart;
                     // Time spent by the host interpreter must not expire guest watchdogs.
                     elapsed += p.sliceNanoseconds();
@@ -311,13 +321,14 @@ void Kernel::run(std::unique_ptr<Process> root) {
             // Rendering and emulation already paid for part of the next idle
             // interval. Carry at most one refresh across short timer waits,
             // and never advance the clock past the next runnable guest task.
-            constexpr u64 period = 1000000000 / SMDevice::mode.frequency;
             u64 tick = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+            if (resume <= tick)
+                continue;
             u64 spent = tick - lastTick + credit, accounted = elapsed - lastElapsed;
             credit = spent > accounted ? std::min(spent - accounted, period) : 0;
             u64 covered = std::min(next - now(), credit);
             credit -= covered;
-            u64 wait = std::min(next - now() - covered, nextWall - wall);
+            u64 wait = std::min({next - now() - covered, nextWall - wall, resume - tick});
             if (wait) {
                 std::unique_lock guard(device->lock);
                 if (device->inputChanged.wait_for(guard, std::chrono::nanoseconds(wait),

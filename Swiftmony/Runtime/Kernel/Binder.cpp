@@ -354,6 +354,12 @@ u32 Binder::transact(Process &p, Thread &t, Transaction tx, bool reply, u64 extr
     tx.target = node ? node->address : 0;
     tx.cookie = node ? node->cookie : 0;
     Work work{reply ? Reply : sec ? TransactionSec : Incoming};
+    // Follow a single IPC hop to include apps that submit surfaces to
+    // the renderer without opening the display or input devices themselves.
+    if (p.group->drivesUI())
+        receiver->group->clientUntil = p.now() + 300000000;
+    if (receiver->group->drivesUI())
+        p.group->clientUntil = p.now() + 300000000;
     work.transaction = tx;
     work.sender = p.tid;
     work.token = p.token();

@@ -58,6 +58,14 @@ struct Group {
     std::map<int, GuestTimer> timers;
     std::map<int, int> timerSignals;
     std::shared_ptr<Graphics> graphics;
+    bool handlesInputOrDisplay = false;
+    u64 clientUntil = 0;
+    bool drivesUI() const { return graphics || handlesInputOrDisplay; }
+    void resetUI() {
+        graphics.reset();
+        handlesInputOrDisplay = false;
+        clientUntil = 0;
+    }
 };
 struct Futex {
     const void *object = nullptr;
@@ -95,6 +103,7 @@ struct Kernel {
     std::vector<std::weak_ptr<InputStream>> inputs;
     std::vector<std::weak_ptr<FileNotifications>> watchers;
     u32 renameCookie = 0;
+    u64 interactionUntil = 0;
     void deliverInput();
     u64 transactions = 0;
     std::set<std::string> packagesOpened;

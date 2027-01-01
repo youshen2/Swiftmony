@@ -268,6 +268,7 @@ s64 Process::displayCall(Descriptor &d, u32 request, u64 address) {
     if (d.file.path == "/dev/swiftmony/display") {
         if (request == GetMode) {
             put(address, &screen.mode, sizeof screen.mode);
+            group->handlesInputOrDisplay = true;
             std::lock_guard guard(screen.lock);
             if (!screen.state.display)
                 log("[显示] 合成器已连接 720 × 1560 虚拟屏幕。\n");

@@ -54,6 +54,7 @@ s64 Process::cloneTask() {
         child->resetPolicy = false;
     }
     child->inheritedNice = 20;
+    child->backgroundUntil = 0;
     child->pending = 0;
     child->signals.clear();
     child->deadline = child->wakeTime = child->wallDeadline = 0;
@@ -84,7 +85,7 @@ s64 Process::cloneTask() {
         child->group->timers.clear();
         child->group->timerSignals.clear();
         child->group->nextTimer = 0;
-        child->group->graphics.reset();
+        child->group->resetUI();
         child->group->parent = (flags & 0x8000) ? group->parent : pid;
         child->group->pending = 0;
         child->group->signals.clear();

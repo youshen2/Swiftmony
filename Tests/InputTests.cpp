@@ -30,6 +30,12 @@ static void contacts(const char *firmware) {
     sm_device_touch(&g.device, 0.25f, 0.2f, true);
     sm_device_contact(&g.device, 3, 0.75f, 0.4f, true);
     g.kernel.deliverInput();
+    auto tick = g.kernel.interactionUntil - 1;
+    p.backgroundUntil = tick + 100;
+    assert(p.deferForInput(tick) && !p.deferForInput(tick + 1));
+    p.group->clientUntil = p.now() + 1;
+    assert(!p.deferForInput(tick));
+    p.group->clientUntil = 0;
     auto first = slots();
     assert(first[0] >= 0 && first[1] == -1 && first[3] >= 0 && first[0] != first[3]);
     assert(Guest::call(p, 29, fd, 0x80184540, addr) == 0);
@@ -55,6 +61,7 @@ static void contacts(const char *firmware) {
         }
         assert(frames == 5 && pressed == std::vector<int>({1, 0}));
     }
+    assert(!p.deferForInput(tick));
 }
 
 static void keyboard(const char *firmware) {

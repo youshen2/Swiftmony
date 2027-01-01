@@ -149,6 +149,7 @@ struct Process : Machine {
         bool active(u64 sp) const { return base && sp >= base && sp - base < size; }
     } signalStack;
     bool yielded = false, suspending = false;
+    u64 backgroundUntil = 0;
     Futex futex;
     u32 futexMask = ~0u;
     int piOwner = 0, inheritedNice = 20;
@@ -156,6 +157,10 @@ struct Process : Machine {
     int effectiveNice() const {
         // Keep a bounded time slice even for FIFO/RR so the host remains responsive.
         return std::min(priority ? -20 - priority : policy == 5 ? 19 : nice, inheritedNice);
+    }
+    bool deferForInput(u64 tick) const {
+        return backgroundUntil > tick && tick < kernel->interactionUntil && effectiveNice() >= -20 &&
+               !group->drivesUI() && now() >= group->clientUntil;
     }
     u64 quantum() const {
         // Keep more of a frame's working set hot between blocking calls.

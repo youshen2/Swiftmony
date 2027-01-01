@@ -1524,7 +1524,7 @@ s64 Process::processCall() {
     threadRing = group->processRing = 0;
     signalStack = {};
     graphicsContext = 0;
-    group->graphics.reset();
+    group->resetUI();
     if (!execLabel.empty())
         label = std::exchange(execLabel, {});
     socketLabel.clear();

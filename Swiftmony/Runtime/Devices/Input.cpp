@@ -185,6 +185,7 @@ void Kernel::deliverInput() {
                 contact.y = item.y;
             }
         }
+        interactionUntil = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 2000000000;
         for (auto &stream : inputs) {
             auto input = stream.lock();
             if (!input || input->disconnected || input->index != index)
@@ -247,6 +248,7 @@ s64 Process::inputCall(Descriptor &d) {
         if (q.empty())
             return d.flags & 0x800 ? -11 : suspend(Wait::IO);
         auto n = std::min<u64>(q.size(), x[2] / size);
+        group->handlesInputOrDisplay = true;
         for (size_t i = 0; i < n; ++i) {
             put(x[1] + size * i, &q.front(), size);
             q.pop_front();
