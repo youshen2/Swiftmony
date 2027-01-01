@@ -74,6 +74,7 @@ enum {
     IRO_SMADDL, IRO_SMSUBL, /* dst = x[cc] +- sext32(a)*sext32(b), 64-bit */
     IRO_UMADDL, IRO_UMSUBL,
     IRO_SMULH, IRO_UMULH,   /* dst = high 64 of 64x64 */
+    IRO_CRC32,              /* cc = polynomial and log2 input bytes */
     IRO_UDIV, IRO_SDIV,     /* guest semantics: /0 = 0, INT_MIN/-1 = INT_MIN */
 
     IRO_CLZ,                /* dst, a (width per w; 0 input => width) */

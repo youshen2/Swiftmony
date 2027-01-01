@@ -77,9 +77,7 @@ static u64 shift_reg(u64 v, unsigned type, unsigned amount, bool is64) {
  * accumulator `acc`. poly is the reflected polynomial (0xEDB88320 for CRC32,
  * 0x82F63B78 for CRC32C). Matches the hardware instruction the kernel uses.
  * Slicing-by-8 (lazily built 8x256 tables per polynomial): CRC32X consumes
- * its 8 bytes in one combined lookup instead of 64 bit-steps — ext4/btrfs
- * metadata checksumming leans on this, and the JIT leaves CRC32 to this
- * helper (predecode marks the family GENERIC), so it is an all-tier win. */
+ * its 8 bytes in one combined lookup instead of 64 bit-steps. */
 static void crc32_tab_init(u32 t[8][256], u32 poly) {
     for (unsigned i = 0; i < 256; i++) {
         u32 c = i;

@@ -1552,6 +1552,15 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
                 ir->ninsns++;
                 return FE_CONT;
             }
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+            if (e->op == PD_GENERIC && (insn & 0x7FE0E000u) == 0x1AC04000u &&
+                (insn >> 31) == (((insn >> 10) & 3) == 3)) {
+                if ((insn & 31) != 31)
+                    ir_put(ir, IRO_CRC32, insn >> 31, insn & 31, rx((insn >> 5) & 31),
+                           rx((insn >> 16) & 31), (insn >> 10) & 7, 0, 0);
+                break;
+            }
+#endif
             if (e->op == PD_GENERIC && (insn >> 24) == 0xD5) {
                 /* System family: hints, barriers, sysreg moves, cache ops —
                  * none can branch (IC IVAU is intercepted before pd_fill),

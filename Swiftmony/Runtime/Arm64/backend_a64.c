@@ -356,7 +356,7 @@ static int flags_next_use(const IRBlock *ir, int i) {
             case IRO_EXTR: case IRO_MADD: case IRO_MSUB:
             case IRO_SMADDL: case IRO_SMSUBL: case IRO_UMADDL:
             case IRO_UMSUBL: case IRO_SMULH: case IRO_UMULH:
-            case IRO_UDIV: case IRO_SDIV:
+            case IRO_CRC32: case IRO_UDIV: case IRO_SDIV:
             case IRO_CLZ: case IRO_REV64: case IRO_REV32: case IRO_RBIT:
                 continue;                        /* NZCV-transparent */
             case IRO_VOP:
@@ -2132,6 +2132,9 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
                   ((u32)hb << 16) | ((u32)ha << 5) | (u32)hd);
             break;
         }
+        case IRO_CRC32:
+            alu3(be, w, 0x1AC04000u | ((u32)o->cc << 10), o->dst, o->a, o->b);
+            break;
         case IRO_UDIV: case IRO_SDIV: {
             int ha = ra_use(be, o->a);
             int hb = ra_use(be, o->b);
