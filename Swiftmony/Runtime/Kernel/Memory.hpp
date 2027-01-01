@@ -50,19 +50,21 @@ struct AddressSpace {
         int protection;
         u8 *page;
         Storage *file;
-        u64 offset;
         bool writable;
         u64 imagePage = 0;
     };
     std::array<Translation, A64_DTLB_ENTRIES> cache{}, alternate{};
     std::array<FastPage, A64_DTLB_ENTRIES> fast{};
     std::array<CodePage, A64_DTLB_ENTRIES> executable{};
+    std::shared_ptr<Storage::Invalidate> onResize;
     void flush() {
+        onResize.reset();
         cache.fill({});
         alternate.fill({});
         fast.fill({});
         executable.fill({});
     }
+    void invalidate(const Storage *file);
     void invalidate(u64 at, u64 end) {
         if (end - at >= cache.size() * pageSize)
             return flush();
@@ -88,19 +90,16 @@ struct AddressSpace {
         u8 *ptr;
         if (slot.base != base || !base || (slot.protection & prot) != prot) {
             ptr = translate(base, prot, slot);
-            // Resizable files are always accessed through the helper. For
-            // forked pages slot.protection excludes writes until COW runs.
+            // For forked pages slot.protection excludes writes until COW runs.
             if (ptr) {
                 auto &entry = fast[(addr >> 12) % fast.size()];
                 auto host = reinterpret_cast<uintptr_t>(ptr);
                 u64 tag = ~(base >> 12), bias = host - base;
-                entry = slot.file || (host & 7) ? FastPage{}
-                                                : FastPage{slot.protection & Read ? tag : 0, bias,
-                                                           slot.protection & Write ? tag : 0, bias};
+                entry = (host & 7) ? FastPage{}
+                                   : FastPage{slot.protection & Read ? tag : 0, bias,
+                                              slot.protection & Write ? tag : 0, bias};
             }
-        } else if (slot.file)
-            ptr = slot.offset < slot.file->length ? slot.file->bytes.data() + slot.offset : nullptr;
-        else
+        } else
             ptr = slot.page;
         return ptr ? ptr + (addr - base) : nullptr;
     }

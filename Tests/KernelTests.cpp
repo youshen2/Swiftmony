@@ -68,6 +68,28 @@ static void translations(const char *firmware) {
     assert(!p.pointer(a, Read) && p.pointer(b, Write));
 }
 
+static void mappedResize(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto fd = Guest::call(p, 279, g.text("shared"), 0);
+    assert(fd >= 0 && Guest::call(p, 46, fd, pageSize) == 0);
+    // Two aliases compete for the same translation slot. A child also holds
+    // the shared page when the parent moves its backing allocation.
+    constexpr u64 a = 0x20000, b = a + A64_DTLB_ENTRIES * pageSize;
+    constexpr auto slot = a / pageSize % A64_DTLB_ENTRIES;
+    assert(Guest::call(p, 222, a, pageSize, Read | Write, 0x11, fd) == a);
+    assert(Guest::call(p, 222, b, pageSize, Read, 0x12, fd) == b);
+    auto child = p.vm->fork();
+    *child->pointer(a, Write) = 42;
+    assert(p.get<u8>(a) == 42 && p.get<u8>(b) == 42);
+    assert(child->fast[slot].write_tag && p.vm->fast[slot].read_tag);
+    assert(Guest::call(p, 46, fd, 256 * 1024) == 0);
+    assert(!child->fast[slot].write_tag && !p.vm->fast[slot].read_tag);
+    assert(p.get<u8>(a) == 42 && *child->pointer(a, Read) == 42);
+    assert(Guest::call(p, 46, fd, 0) == 0);
+    assert(!p.pointer(a, Read) && !p.pointer(b, Read) && !child->pointer(a, Read));
+}
+
 static void executableImages(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -263,6 +285,7 @@ int main(int argc, char **argv) {
     resources(argv[1]);
     sharedPages(argv[1]);
     translations(argv[1]);
+    mappedResize(argv[1]);
     executableImages(argv[1]);
     chainedPages(argv[1]);
     scheduling(argv[1]);

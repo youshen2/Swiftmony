@@ -82,6 +82,14 @@ void PageData::fill(size_t offset, size_t count) const {
     }
 }
 
+void Storage::watch(const std::shared_ptr<Invalidate> &mapping) {
+    for (auto &weak : mappings)
+        if (weak.lock() == mapping)
+            return;
+    std::erase_if(mappings, [](auto &weak) { return weak.expired(); });
+    mappings.emplace_back(mapping);
+}
+
 bool PageData::resize(size_t oldSize, size_t newSize) {
     if (oldSize == newSize)
         return true;

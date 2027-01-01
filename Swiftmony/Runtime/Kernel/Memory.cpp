@@ -122,6 +122,17 @@ void AddressSpace::split(u64 at) {
     regions.emplace_hint(next, at, std::move(right));
 }
 
+void AddressSpace::invalidate(const Storage *file) {
+    for (size_t i = 0; i < cache.size(); ++i) {
+        if (cache[i].file == file) {
+            cache[i] = {};
+            fast[i] = {};
+        }
+        if (alternate[i].file == file)
+            alternate[i] = {};
+    }
+}
+
 void AddressSpace::unmap(u64 at, u64 end) {
     invalidate(at, end);
     split(at);
@@ -158,8 +169,6 @@ u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
         auto &other = alternate[(base >> 12) % alternate.size()];
         if (base && other.base == base && (other.protection & prot) == prot) {
             std::swap(slot, other);
-            if (slot.file)
-                return slot.offset < slot.file->length ? slot.file->bytes.data() + slot.offset : nullptr;
             return slot.page;
         }
         other = slot;
@@ -176,8 +185,7 @@ u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
         if ((prot & Write) && frame.use_count() > 1)
             frame = std::make_shared<Page>(residentKiB, frame->data);
         slot = {base,        frame.use_count() == 1 ? r.protection : r.protection & ~Write,
-                frame->data, nullptr,
-                0,           bool(r.protection & Write)};
+                frame->data, nullptr, bool(r.protection & Write)};
         return slot.page;
     }
     alignas(16) static u8 zero[pageSize]{};
@@ -195,15 +203,19 @@ u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
     }
     if (r.shared || !(prot & Write)) {
         auto backing = r.file && r.file->available ? r.file.get() : nullptr;
-        slot = {base,   r.shared ? r.protection : r.protection & ~Write,
-                source, backing,
-                off,    bool(r.protection & Write)};
+        if (backing) {
+            if (!onResize)
+                onResize = std::make_shared<Storage::Invalidate>([this](const Storage *file) { invalidate(file); });
+            backing->watch(onResize);
+        }
+        slot = {base, r.shared ? r.protection : r.protection & ~Write, source, backing,
+                bool(r.protection & Write)};
         if (r.file && r.file->imagePage && !r.shared && !slot.writable)
             slot.imagePage = r.file->imagePage + off / pageSize;
         return source;
     }
     auto &data = modified[base];
     data = std::make_shared<Page>(residentKiB, source);
-    slot = {base, r.protection, data->data, nullptr, 0, true};
+    slot = {base, r.protection, data->data, nullptr, true};
     return slot.page;
 }

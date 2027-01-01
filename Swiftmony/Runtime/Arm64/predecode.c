@@ -550,7 +550,7 @@ static inline u64 pd_extend_reg(u64 v, unsigned option, unsigned shift) {
 }
 
 /* The scheduler holds this page table for the duration of pd_run. Misses,
- * split accesses and resizable mappings use the regular fault-aware helpers. */
+ * including split accesses, use the regular fault-aware helpers. */
 static inline void *pd_pointer(const FastPage *dtlb, u64 va, unsigned size, bool write) {
     const FastPage *page = &dtlb[(va >> 12) % A64_DTLB_ENTRIES];
     u64 tag = write ? page->write_tag : page->read_tag;

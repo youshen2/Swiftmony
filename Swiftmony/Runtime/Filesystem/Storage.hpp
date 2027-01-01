@@ -47,6 +47,11 @@ struct Storage {
     // A fresh identity for each immutable image page, independent of the
     // allocator reusing its address when an ELF is unloaded.
     uint64_t imagePage = 0;
+    // Only address spaces with cached pointers subscribe. Resizing the backing
+    // pages invalidates every alias, including reads through private mappings.
+    using Invalidate = std::function<void(const Storage *)>;
+    std::vector<std::weak_ptr<Invalidate>> mappings;
+    void watch(const std::shared_ptr<Invalidate> &mapping);
     PageData bytes;
     std::map<uint32_t, File::Bytes> metadata;
     uint64_t length = 0;
@@ -85,6 +90,12 @@ struct Storage {
         auto old = up(length);
         if (!available || n > old + *available || !bytes.resize(old, up(n)))
             return false;
+        if (old != up(n) && !mappings.empty()) {
+            for (auto &weak : mappings)
+                if (auto invalidate = weak.lock())
+                    (*invalidate)(this);
+            mappings.clear();
+        }
         *available = *available + old - up(n);
         if (n < length && n < up(n))
             memset(bytes.data() + n, 0, up(n) - n);
