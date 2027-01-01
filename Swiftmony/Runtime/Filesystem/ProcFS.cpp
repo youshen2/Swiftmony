@@ -118,7 +118,7 @@ File Process::procFile(const std::string &path, bool follow) {
             stats << "cpu" << i << " ";
             ticks(kernel->busyTime[i], now());
         }
-        stats << "btime " << kernel->realtime / 1000000000 << "\n";
+        stats << "btime " << ((s64)kernel->bootRealtime + kernel->realtimeOffset) / 1000000000 << "\n";
         return text(stats.str());
     }
     if (path == "/proc/cpuinfo") {

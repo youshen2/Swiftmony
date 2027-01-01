@@ -99,11 +99,19 @@ struct Kernel {
     u64 instructions = 0, revision = 1;
     std::array<u64, Processor::count> busyTime{};
     size_t logged = 0;
-    u64 elapsed = 0, realtime = clock_gettime_nsec_np(CLOCK_REALTIME);
+    u64 elapsed = 0;
+    const u64 bootRealtime = clock_gettime_nsec_np(CLOCK_REALTIME);
+    s64 realtimeOffset = 0;
     Machine *activeCPU = nullptr;
     u64 runningTime() const { return elapsed + (activeCPU ? activeCPU->sliceNanoseconds() : 0); }
     u64 now() const { return runningTime() + 1000000000ull; }
-    u64 clock(int id) const { return id == 0 || id == 5 ? realtime + runningTime() : now(); }
+    // Linux CLOCK_REALTIME, CLOCK_REALTIME_COARSE and CLOCK_REALTIME_ALARM.
+    // Calendar time follows iOS even while the guest is paused. Scheduling
+    // and watchdog deadlines stay on the guest's monotonic timeline.
+    static bool wallClock(int id) { return id == 0 || id == 5 || id == 8; }
+    u64 clock(int id) const {
+        return wallClock(id) ? clock_gettime_nsec_np(CLOCK_REALTIME) + realtimeOffset : now();
+    }
     Process *find(int pid);
     static constexpr u64 memoryKiB = 4ull << 20;
     u64 freeKiB() const;

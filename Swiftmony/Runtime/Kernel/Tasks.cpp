@@ -563,15 +563,16 @@ s64 Process::timeCall() {
         if (nr == 170 && !x[0])
             return 0;
         auto t = get<timespec>(nr == 115 ? x[2] : nr == 112 ? x[1] : x[0]);
-        if (nr == 170)
-            t.tv_nsec *= 1000;
-        if (t.tv_nsec < 0 || t.tv_nsec >= 1000000000 || t.tv_sec < 0)
+        auto scale = nr == 170 ? 1000 : 1;
+        if (t.tv_nsec < 0 || t.tv_nsec >= 1000000000 / scale || t.tv_sec < 0)
             return -22;
-        u64 ns = t.tv_sec * 1000000000ull + t.tv_nsec;
+        u64 ns = t.tv_sec * 1000000000ull + t.tv_nsec * scale;
         if (nr == 112 || nr == 170) {
+            if ((nr == 112 && x[0] != 0) || t.tv_sec >= INT64_MAX / 1000000000)
+                return -22;
             if (uid)
                 return -1;
-            kernel->realtime = ns - kernel->elapsed;
+            kernel->realtimeOffset = (s64)ns - (s64)clock_gettime_nsec_np(CLOCK_REALTIME);
             return 0;
         }
         u64 origin = nr == 115 && (x[1] & 1) ? kernel->clock((int)x[0]) : 0;
