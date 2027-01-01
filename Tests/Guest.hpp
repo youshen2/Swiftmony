@@ -27,4 +27,9 @@ struct Guest {
         task.dispatch();
         return (s64)task.cpu.x[0];
     }
+
+    u64 text(const char *value, u64 offset = 0) {
+        p.put(buffer + offset, value, strlen(value) + 1);
+        return buffer + offset;
+    }
 };

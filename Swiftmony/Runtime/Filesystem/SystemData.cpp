@@ -77,12 +77,13 @@ struct Archive {
         value(kernel.authKey);
         auto saved = [](const auto &node) {
             auto &[name, entry] = node;
-            return (name == "/data" || name.starts_with("/data/")) && !S_ISSOCK(entry.mode);
+            return (name == "/data" || name.starts_with("/data/")) && !S_ISSOCK(entry->mode);
         };
         u32 count = loading ? 0 : u32(std::count_if(scratch.nodes.begin(), scratch.nodes.end(), saved));
         value(count);
         require(count <= 262144);
         auto it = scratch.nodes.begin();
+        std::map<u64, std::string> links;
         for (u32 i = 0; i < count; ++i) {
             std::string path;
             if (!loading) {
@@ -92,8 +93,31 @@ struct Archive {
             }
             blob(path);
             require(path == "/data" || path.starts_with("/data/"));
-            auto &e = scratch.nodes[path];
+            auto &node = scratch.nodes[path];
+            // A reserved mode refers to an earlier regular file. Archives
+            // with only single-name inodes keep the original wire layout.
+            if (!loading && node->links > 1) {
+                auto [first, added] = links.emplace(node->id, path);
+                if (!added) {
+                    u32 reference = UINT32_MAX;
+                    value(reference);
+                    blob(first->second);
+                    continue;
+                }
+            }
+            if (loading)
+                node = scratch.makeNode(0);
+            auto &e = *node;
             value(e.mode);
+            if (loading && e.mode == UINT32_MAX) {
+                std::string first;
+                blob(first);
+                auto original = scratch.inode(first);
+                require(first.starts_with("/data/") && first < path && original && S_ISREG(original->mode));
+                node = original;
+                ++node->links;
+                continue;
+            }
             value(e.uid);
             value(e.gid);
             value(e.accessed);
@@ -117,17 +141,16 @@ struct Archive {
                 if (loading && !e.data->verityDigest.empty())
                     ++kernel.verifiedFiles;
             }
-            auto attrs = scratch.attributes.find(path);
-            u32 n = attrs == scratch.attributes.end() ? 0 : u32(attrs->second.size());
+            u32 n = u32(e.attributes.size());
             value(n);
             if (loading) {
                 for (u32 j = 0; j < n; ++j) {
                     std::string name;
                     blob(name);
-                    blob(scratch.attributes[path][name]);
+                    blob(e.attributes[name]);
                 }
             } else if (n) {
-                for (auto &[name, data] : attrs->second) {
+                for (auto &[name, data] : e.attributes) {
                     auto label = name;
                     blob(label);
                     blob(data);

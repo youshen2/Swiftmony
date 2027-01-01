@@ -546,8 +546,9 @@ s64 Process::lockCall() {
     auto x = cpu.x;
     auto file = table->get((int)x[0]);
     auto r = get<Record>(x[2]);
-    auto &list = kernel->locks[file->file.path];
-    s64 start = r.start + (r.whence == 1 ? file->offset : r.whence == 2 ? file->file.size : 0);
+    auto &list = kernel->locks[file->number()];
+    auto size = file->bytes ? file->bytes->length : file->file.size;
+    s64 start = r.start + (r.whence == 1 ? file->offset : r.whence == 2 ? size : 0);
     if (start < 0 || r.length < 0 || r.length > INT64_MAX - start || r.type < 0 || r.type > 2)
         return -22;
     s64 end = r.length ? start + r.length : INT64_MAX;

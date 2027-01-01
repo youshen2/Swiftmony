@@ -11,12 +11,13 @@ constexpr const char *names[] = {"Swiftmony Touchscreen", "Swiftmony Buttons"};
 void Scratch::inputDevices() {
     for (auto path :
          {"/dev/input", "/sys/devices/virtual/input", "/sys/class/input", "/sys/dev", "/sys/dev/char"})
-        nodes[path] = {S_IFDIR | 0755, {}};
+        nodes[path] = makeNode(S_IFDIR | 0755);
     for (int i = 0; i < 2; ++i) {
         auto suffix = std::to_string(i), minor = std::to_string(64 + i);
         auto path = "/sys/devices/virtual/input/input" + suffix, event = path + "/event" + suffix;
-        nodes["/dev/input/event" + suffix] = {S_IFCHR | 0660, {}};
-        nodes[path] = nodes[event] = {S_IFDIR | 0755, {}};
+        nodes["/dev/input/event" + suffix] = makeNode(S_IFCHR | 0660);
+        nodes[path] = makeNode(S_IFDIR | 0755);
+        nodes[event] = makeNode(S_IFDIR | 0755);
         putText(path + "/name", std::string(names[i]) + "\n");
         putText(path + "/uevent",
                 "PRODUCT=6/1/1/1\nNAME=\"" + std::string(names[i]) + "\"\nPHYS=\"swiftmony/input" + suffix +

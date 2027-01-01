@@ -16,7 +16,7 @@ struct Metadata {
 static_assert(sizeof(Metadata) == 24);
 
 // Use the same virtual inode numbers as stat() and getdents64().
-void identify(File::Bytes &record, u8 type, const std::string &path, const std::string &name = {}) {
+void identify(Scratch &fs, File::Bytes &record, u8 type, const std::string &path, const std::string &name = {}) {
     struct Info {
         u8 type, pad;
         u16 length;
@@ -28,7 +28,7 @@ void identify(File::Bytes &record, u8 type, const std::string &path, const std::
     record.resize(start + length);
     auto data = record.data() + start;
     memcpy(data, &info, sizeof info);
-    u64 inode = std::hash<std::string>{}(path);
+    u64 inode = fs.number(path);
     memcpy(data + sizeof info, &inode, 8);
     if (!name.empty())
         memcpy(data + sizeof info + 8, name.c_str(), name.size() + 1);
@@ -107,11 +107,11 @@ bool FileNotifications::report(Process &p, const std::string &path, const std::s
         bool entry = matched & 0x3c0;
         if (fanFlags & reportDirectory) {
             bool withName = fanFlags & reportName;
-            identify(record.bytes, withName ? 2 : 3, dir && !entry ? path : parent,
+            identify(*p.scratch, record.bytes, withName ? 2 : 3, dir && !entry ? path : parent,
                      withName ? (dir && !entry ? "." : path.substr(path.rfind('/') + 1)) : "");
         }
         if ((fanFlags & reportFID) && (!entry || !(fanFlags & reportDirectory)))
-            identify(record.bytes, entry ? 3 : 1, entry ? parent : path);
+            identify(*p.scratch, record.bytes, entry ? 3 : 1, entry ? parent : path);
         meta.length = (u32)record.bytes.size();
     } else {
         // The receiver gets a read-only guest descriptor only at read(2).
@@ -124,8 +124,9 @@ bool FileNotifications::report(Process &p, const std::string &path, const std::s
         }
         record.file = std::make_shared<Descriptor>(std::move(file), fileFlags);
         record.file->eventFile = true;
-        if (auto it = p.scratch->nodes.find(path); it != p.scratch->nodes.end())
-            record.file->bytes = it->second.data;
+        record.file->inode = p.scratch->inode(path);
+        if (record.file->inode)
+            record.file->bytes = record.file->inode->data;
     }
     memcpy(record.bytes.data(), &meta, sizeof meta);
     records.push_back(std::move(record));

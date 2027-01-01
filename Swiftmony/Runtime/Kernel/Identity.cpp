@@ -254,18 +254,19 @@ int Process::createNode(const std::string &path, u32 mode) {
         mode &= ~mask;
     if (int error = scratch->add(path, mode))
         return error;
-    auto &entry = scratch->nodes.at(path);
+    auto &entry = *scratch->nodes.at(path);
     entry.uid = uid;
     entry.gid = gid;
+    auto now = kernel->clock(0);
+    entry.accessed = entry.modified = entry.changed = {(long)(now / 1000000000), (long)(now % 1000000000)};
     constexpr auto key = "security.selinux";
     if (!fileLabel.empty()) {
-        scratch->attributes[path][key] =
+        entry.attributes[key] =
             File::Bytes(fileLabel.c_str(), fileLabel.c_str() + fileLabel.size() + 1);
-    } else if (auto parent = scratch->attributes.find(Scratch::parent(path));
-               parent != scratch->attributes.end()) {
-        auto label = parent->second.find(key);
-        if (label != parent->second.end())
-            scratch->attributes[path][key] = label->second;
+    } else if (auto parent = scratch->inode(Scratch::parent(path))) {
+        auto label = parent->attributes.find(key);
+        if (label != parent->attributes.end())
+            entry.attributes[key] = label->second;
     }
     return 0;
 }
@@ -278,7 +279,8 @@ s64 Process::xattrCall() {
     if (which == 2 && !handle)
         return -9;
     auto path = handle ? handle->file.path : openFile(resolve(-100, x[0]), which == 0).path;
-    auto &attributes = scratch->attributes[path];
+    auto inode = handle ? handle->inode : scratch->inode(path);
+    auto &attributes = inode ? inode->attributes : scratch->imageAttributes[path];
     auto give = [&](const File::Bytes &bytes, int index) -> s64 {
         if (x[index + 1]) {
             if (x[index + 1] < bytes.size())

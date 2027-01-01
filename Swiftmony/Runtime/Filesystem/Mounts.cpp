@@ -63,8 +63,8 @@ std::string Process::translate(const std::string &path, bool follow, std::string
             name += "/" + part;
             if (follow || end != path.npos) {
                 auto it = scratch->nodes.find(mounts->backing(directories->absolute(name)));
-                if (it != scratch->nodes.end() && S_ISLNK(it->second.mode)) {
-                    auto &b = *it->second.data;
+                if (it != scratch->nodes.end() && S_ISLNK(it->second->mode)) {
+                    auto &b = *it->second->data;
                     std::string target((char *)b.bytes.data(), b.length);
                     if (!target.starts_with('/'))
                         target = name.substr(0, parentLength) + "/" + target;
@@ -187,10 +187,10 @@ s64 Process::mountCall() {
     if (type == "configfs") {
         // HMDFS and ShareFS publish per-bundle app IDs to the guest.
         for (auto dir : {"@config", "@config/hmdfs", "@config/sharefs"})
-            scratch->nodes.try_emplace(dir, Scratch::Entry{S_IFDIR | 0755, {}});
+            scratch->nodes.try_emplace(dir, scratch->makeNode(S_IFDIR | 0755));
         mounts->mounts[dest] = {"@config", type, flags};
     } else if (type == "bpf") {
-        scratch->nodes.try_emplace("@bpf", Scratch::Entry{S_IFDIR | 0755, {}});
+        scratch->nodes.try_emplace("@bpf", scratch->makeNode(S_IFDIR | 0755));
         mounts->mounts[dest] = {"@bpf", type, flags};
     } else if (type == "cgroup") {
         auto options = x[4] ? stringAt(x[4]) : std::string{};
@@ -198,7 +198,7 @@ s64 Process::mountCall() {
         mounts->mounts[dest] = {path, type, flags};
     } else if (type == "tmpfs" || type == "ramfs") {
         auto key = "@mnt/" + std::to_string(kernel->nextMount++);
-        scratch->nodes[key] = {entry.mode, {}};
+        scratch->nodes[key] = scratch->makeNode(entry.mode);
         mounts->mounts[dest] = {key, type, flags};
     } else if (type == "proc" || type == "sysfs" || type == "devpts" || type == "selinuxfs") {
         std::string source = type == "proc"     ? "/proc"

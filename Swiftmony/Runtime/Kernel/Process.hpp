@@ -155,6 +155,7 @@ struct Process : Machine {
     s64 syscall();
     s64 memoryCall();
     s64 filesCall();
+    int closeFile(int fd);
     void startImage(const std::string &path, const std::vector<std::string> &argv,
                     const std::vector<std::string> &environment, bool announce);
     s64 processCall();

@@ -86,7 +86,7 @@ struct Kernel {
     std::set<std::pair<Futex, int>> futexWaiters;
     std::array<std::shared_ptr<Binder>, 3> binders;
     Binder &binder(int index);
-    std::map<std::string, std::vector<Lock>> locks;
+    std::map<u64, std::vector<Lock>> locks;
     std::map<u32, std::array<u32, 64>> permissions;
     std::shared_ptr<PermissionStore> spm;
     std::shared_ptr<Policy> policy;

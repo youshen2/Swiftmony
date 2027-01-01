@@ -1,6 +1,8 @@
 #include "Guest.hpp"
 #include <iostream>
 
+void filesystemTests(const char *firmware);
+
 static void resources(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -125,5 +127,6 @@ int main(int argc, char **argv) {
     threadQoS(argv[1]);
     keyringIds(argv[1]);
     utsNames(argv[1]);
+    filesystemTests(argv[1]);
     std::cout << "Guest kernel tests passed\n";
 }

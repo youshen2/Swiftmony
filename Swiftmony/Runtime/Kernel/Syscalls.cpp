@@ -72,21 +72,33 @@ File Process::openFile(const std::string &path, bool follow) {
         return text(
             R"({"jobs":[{"name":"pre-init","cmds":["export PATH /bin:/usr/bin:/system/bin:/vendor/bin"]}]})");
     if (auto it = scratch->nodes.find(path); it != scratch->nodes.end()) {
-        if (follow && S_ISLNK(it->second.mode))
+        if (follow && S_ISLNK(it->second->mode))
             return openFile(translate(path, true));
-        return it->second.file(path);
+        return it->second->file(path);
     }
     return volume.lookup(path, follow);
+}
+
+int Process::closeFile(int fd) {
+    auto handle = table->get(fd);
+    if (!handle)
+        return -9;
+    if (!handle->eventFile && handle.use_count() == 2 && !(handle->flags & 0x200000))
+        notify(handle->file.path, handle->file.mode, (handle->flags & 3) ? 8 : 16);
+    if (auto it = kernel->locks.find(handle->number()); it != kernel->locks.end())
+        std::erase_if(it->second, [&](auto &lock) { return lock.pid == pid; });
+    return table->close(fd);
 }
 
 s64 Process::filesCall() {
     auto x = cpu.x;
     int fd = (int)x[0];
     u64 nr = x[8];
-    auto handle = table->get(fd);
+    auto handle = nr == 57 ? nullptr : table->get(fd);
     std::string visible;
     auto open = [&](File f, int flags, std::shared_ptr<Storage> data = {}) {
         auto d = std::make_shared<Descriptor>(std::move(f), flags, std::move(data));
+        d->inode = scratch->inode(d->file.path);
         if (S_ISDIR(d->file.mode))
             d->directory = visible;
         if (d->file.path.starts_with("/proc/") && d->file.path.find("/ns/") != std::string::npos) {
@@ -168,7 +180,7 @@ s64 Process::filesCall() {
         return 0;
     }
     if (nr == 33)
-        return createNode(resolve(fd, x[1]), (uint32_t)x[2]);
+        return createNode(resolve(fd, x[1]), (u32)x[2] | ((x[2] & S_IFMT) ? 0 : S_IFREG));
     if (nr == 36) {
         auto path = resolve((int)x[1], x[2]);
         auto value = stringAt(x[0]);
@@ -176,15 +188,43 @@ s64 Process::filesCall() {
             return -2;
         if (auto rc = createNode(path, S_IFLNK | 0777))
             return rc;
-        scratch->nodes.at(path).data = std::make_shared<Storage>(File::Bytes(value.begin(), value.end()));
+        scratch->nodes.at(path)->data = std::make_shared<Storage>(File::Bytes(value.begin(), value.end()));
         notify(path, S_IFLNK, 0x100);
+        return 0;
+    }
+    if (nr == 37) {
+        if (x[4] & ~0x1400ull)
+            return -22;
+        bool empty = (x[4] & 0x1000) && !get<char>(x[1]);
+        if (empty && !handle)
+            return -9;
+        auto from = empty ? handle->file.path : resolve(fd, x[1], x[4] & 0x400);
+        auto node = empty ? handle->inode : scratch->inode(from);
+        if (!node) {
+            if (!empty)
+                openFile(from, false);
+            return -30;
+        }
+        if (!node->links)
+            return -2;
+        if (!S_ISREG(node->mode) || !node->data || !node->data->available ||
+            (uid && uid != node->uid && !(capabilities[0] & (1u << 3))))
+            return -1;
+        auto dest = resolve((int)x[2], x[3]);
+        if (auto rc = scratch->link(from, dest, node))
+            return rc;
+        node->changed = fileTime(*this);
+        notify(from, node->mode, 4);
+        notify(dest, node->mode, 0x100);
         return 0;
     }
     if (nr == 38 || nr == 276) {
         auto from = resolve(fd, x[1]), to = resolve((int)x[2], x[3]);
         auto rc = scratch->rename(from, to, nr == 276 ? (u32)x[4] : 0);
-        if (!rc && from != to) {
-            auto mode = scratch->nodes.at(to).mode;
+        if (!rc && !scratch->nodes.contains(from)) {
+            auto &node = *scratch->nodes.at(to);
+            node.changed = fileTime(*this);
+            auto mode = node.mode;
             notify(from, mode, 0x40, ++kernel->renameCookie);
             notify(to, mode, 0x80, kernel->renameCookie);
         }
@@ -203,11 +243,15 @@ s64 Process::filesCall() {
                 notify(path, S_IFDIR, 0x100);
             return rc;
         }
-        auto it = scratch->nodes.find(path);
-        if (it == scratch->nodes.end())
+        auto node = byFd ? handle->inode : scratch->inode(path);
+        if (!node)
             return -2;
         if (nr == 35) {
-            if (it->second.control)
+            if (x[2] & ~0x200ull)
+                return -22;
+            if (S_ISDIR(node->mode) != bool(x[2] & 0x200))
+                return S_ISDIR(node->mode) ? -21 : -20;
+            if (node->control)
                 return -1;
             if (scratch->cgroups.contains(path))
                 if (auto rc = removeGroup(path))
@@ -220,20 +264,23 @@ s64 Process::filesCall() {
             if (next != scratch->nodes.end() && next->first.starts_with(path + "/"))
                 return -39;
             scratch->sockets.erase(path);
-            scratch->attributes.erase(path);
-            notify(path, it->second.mode, 0x200);
-            scratch->nodes.erase(it);
+            --node->links;
+            node->changed = fileTime(*this);
+            notify(path, node->mode, 0x200);
+            scratch->nodes.erase(path);
         } else if (nr == 52 || nr == 53) {
-            it->second.mode = (it->second.mode & S_IFMT) | (x[byFd ? 1 : 2] & 07777);
+            node->mode = (node->mode & S_IFMT) | (x[byFd ? 1 : 2] & 07777);
         } else {
             int user = (int)x[byFd ? 1 : 2], group = (int)x[byFd ? 2 : 3];
             if (user != -1)
-                it->second.uid = user;
+                node->uid = user;
             if (group != -1)
-                it->second.gid = group;
+                node->gid = group;
         }
-        if (nr != 35)
-            notify(path, it->second.mode, 4);
+        if (nr != 35) {
+            node->changed = fileTime(*this);
+            notify(path, node->mode, 4);
+        }
         return 0;
     }
     if (nr == 24 || nr == 23 || nr == 25) {
@@ -246,7 +293,7 @@ s64 Process::filesCall() {
                 return -22;
             if ((u32)x[1] >= group->limits[7].current)
                 return -9;
-            table->close((int)x[1]);
+            closeFile((int)x[1]);
             return addFile(handle, (int)x[2], (int)x[1]);
         }
         switch (x[1]) {
@@ -331,7 +378,7 @@ s64 Process::filesCall() {
         bool readDir = nr == 56 ? !(x[2] & 0x200000) : (x[2] & 4);
         if (S_ISDIR(f.mode) && readDir && !(capabilities[0] & 6)) {
             if (auto it = scratch->nodes.find(f.path); it != scratch->nodes.end()) {
-                auto &entry = it->second;
+                auto &entry = *it->second;
                 bool inGroup = entry.gid == (u32)gid ||
                                std::find(groups.begin(), groups.end(), (int)entry.gid) != groups.end();
                 u32 readBit = entry.uid == (u32)uid ? 0400 : inGroup ? 0040 : 0004;
@@ -346,15 +393,16 @@ s64 Process::filesCall() {
             return -13;
         if ((x[2] & 0x4000) && !S_ISDIR(f.mode))
             return -20;
-        if (auto it = scratch->nodes.find(path); it != scratch->nodes.end() && it->second.control) {
+        if (auto it = scratch->nodes.find(path); it != scratch->nodes.end() && it->second->control) {
             if ((x[2] & 3) && !(f.mode & 0222))
                 return -13;
             auto d = std::make_shared<Descriptor>(std::move(f), (int)x[2]);
             d->control = true;
+            d->inode = it->second;
             return addFile(d, (int)x[2]);
         }
-        if (auto it = scratch->nodes.find(path); it != scratch->nodes.end() && it->second.data) {
-            auto b = it->second.data;
+        if (auto it = scratch->nodes.find(path); it != scratch->nodes.end() && it->second->data) {
+            auto b = it->second->data;
             bool writable = (x[2] & 3) != 0;
             if ((writable || (x[2] & 512)) && !b->verityDigest.empty())
                 return -1;
@@ -384,15 +432,16 @@ s64 Process::filesCall() {
         return n;
     }
     if (nr == 88) {
-        if (!x[1] && !handle)
+        bool byFd = !x[1] || ((x[3] & 0x1000) && !get<char>(x[1]));
+        if (byFd && !handle)
             return -9;
-        auto path = x[1] ? resolve(fd, x[1], !(x[3] & 0x100)) : handle->file.path;
-        auto it = scratch->nodes.find(path);
-        if (it == scratch->nodes.end())
+        auto path = byFd ? handle->file.path : resolve(fd, x[1], !(x[3] & 0x100));
+        auto node = byFd ? handle->inode : scratch->inode(path);
+        if (!node)
             return -2;
         auto current = fileTime(*this);
         auto times = x[2] ? get<std::array<timespec, 2>>(x[2]) : std::array{current, current};
-        auto &entry = it->second;
+        auto &entry = *node;
         for (int i = 0; i < 2; ++i) {
             if (times[i].tv_nsec == 0x3fffffff)
                 times[i] = current;
@@ -410,12 +459,15 @@ s64 Process::filesCall() {
     if (nr == 79 || nr == 80 || nr == 291) {
         File f;
         auto flags = x[nr == 291 ? 2 : 3];
-        if (nr != 80 && (!(flags & 0x1000) || get<char>(x[1])))
+        bool byFd = nr == 80 || ((flags & 0x1000) && !get<char>(x[1]));
+        if (!byFd)
             f = openFile(resolve(fd, x[1], !(flags & 0x100)), !(flags & 0x100));
         else if (handle) {
             auto &desc = *handle;
             f = desc.file;
-            if (desc.bytes)
+            if (desc.inode && desc.inode->data)
+                f.size = desc.inode->data->length;
+            else if (desc.bytes)
                 f.size = desc.bytes->length;
         } else
             return -9;
@@ -429,11 +481,14 @@ s64 Process::filesCall() {
                       f.size,
                       4096,
                       (f.size + 511) / 512};
-        if (auto it = scratch->nodes.find(f.path); it != scratch->nodes.end()) {
-            st[3] = it->second.uid | (u64(it->second.gid) << 32);
-            memcpy(st + 9, &it->second.accessed, 16);
-            memcpy(st + 11, &it->second.modified, 16);
-            memcpy(st + 13, &it->second.changed, 16);
+        auto inode = byFd ? handle->inode : scratch->inode(f.path);
+        if (inode) {
+            st[1] = inode->id;
+            st[2] = inode->mode | (u64(inode->links) << 32);
+            st[3] = inode->uid | (u64(inode->gid) << 32);
+            memcpy(st + 9, &inode->accessed, 16);
+            memcpy(st + 11, &inode->modified, 16);
+            memcpy(st + 13, &inode->changed, 16);
         }
         if (f.path.starts_with("/dev/input/event"))
             st[4] = (13 << 8) | (64 + f.path.back() - '0');
@@ -458,8 +513,8 @@ s64 Process::filesCall() {
             // struct statx, STATX_BASIC_STATS. The guest volume uses small device IDs.
             u64 info[32] = {0x7ff | (st[7] << 32),
                             0,
-                            1 | (st[3] << 32),
-                            (st[3] >> 32) | (u64(f.mode) << 32),
+                            (st[2] >> 32) | (st[3] << 32),
+                            (st[3] >> 32) | (st[2] << 32),
                             st[1],
                             st[6],
                             st[8],
@@ -476,10 +531,7 @@ s64 Process::filesCall() {
                             st[0] << 32};
             if (S_ISREG(f.mode) && f.path.starts_with("/data/app/")) {
                 info[7] |= 0x100000; // STATX_ATTR_VERITY is supported on the virtual application volume.
-                auto node = scratch->nodes.find(f.path);
-                auto bytes = (flags & 0x1000) && handle && !get<char>(x[1]) ? handle->bytes
-                             : node != scratch->nodes.end()                 ? node->second.data
-                                                                            : nullptr;
+                auto bytes = inode ? inode->data : nullptr;
                 if (bytes && !bytes->verityDigest.empty())
                     info[1] |= 0x100000;
             }
@@ -488,15 +540,8 @@ s64 Process::filesCall() {
             put(nr == 79 ? x[2] : x[1], st, sizeof st);
         return 0;
     }
-    if (nr == 57) {
-        if (handle && !handle->eventFile && handle.use_count() == 2)
-            notify(handle->file.path, handle->file.mode, (handle->flags & 3) ? 8 : 16);
-        if (handle && kernel->locks.contains(handle->file.path)) {
-            auto &locks = kernel->locks.at(handle->file.path);
-            std::erase_if(locks, [&](auto &l) { return l.pid == pid; });
-        }
-        return table->close(fd);
-    }
+    if (nr == 57)
+        return closeFile(fd);
     if (!handle)
         return -9;
     auto &d = *handle;
@@ -515,10 +560,9 @@ s64 Process::filesCall() {
             struct Project {
                 u32 flags, extent, extents, id, cowExtent, pad[2];
             };
-            auto it = scratch->nodes.find(d.file.path);
-            if (it == scratch->nodes.end())
+            if (!d.inode)
                 return -95;
-            auto &node = it->second;
+            auto &node = *d.inode;
             if ((u32)x[1] == 0x801c581f) {
                 Project info{node.inheritProject ? 0x200u : 0, 0, 0, node.project, 0, {}};
                 put(x[2], &info, sizeof info);
@@ -646,8 +690,8 @@ s64 Process::filesCall() {
                     memcpy(b.bytes.data() + offset, s.data(), n);
                 if (n)
                     notify(d.file.path, d.file.mode, 2);
-                if (auto it = scratch->nodes.find(d.file.path); it != scratch->nodes.end())
-                    it->second.modified = it->second.changed = fileTime(*this);
+                if (d.inode)
+                    d.inode->modified = d.inode->changed = fileTime(*this);
                 if (nr != 68)
                     d.offset = offset + n;
             } else if (desc->file.path == "/dev/console" || desc->file.path == "/dev/kmsg" ||
@@ -715,7 +759,7 @@ s64 Process::filesCall() {
         if (d.file.path == "/" || scratch->nodes.contains(d.file.path)) {
             for (const auto &[path, node] : scratch->nodes)
                 if (Scratch::parent(path) == d.file.path)
-                    entries.push_back(node.file(path));
+                    entries.push_back(node->file(path));
         }
         u64 used = 0;
         while (d.offset < entries.size()) {
@@ -724,7 +768,7 @@ s64 Process::filesCall() {
             u16 len = (u16)((19 + name.size() + 1 + 7) & ~7);
             if (used + len > x[2])
                 break;
-            u64 next = d.offset + 1, ino = std::hash<std::string>{}(item.path), p = x[1] + used;
+            u64 next = d.offset + 1, ino = scratch->number(item.path), p = x[1] + used;
             u8 type = item.mode >> 12;
             put(p, &ino, 8);
             put(p + 8, &next, 8);
@@ -834,7 +878,7 @@ s64 Process::syscall() {
                     continue;
                 for (auto &[fd, other] : t->table->files)
                     if (other != file && other->flockType && (type == 2 || other->flockType == 2) &&
-                        other->file.path == file->file.path)
+                        other->number() == file->number())
                         return (x[1] & 4) ? -11 : suspend(Wait::IO);
             }
         }
@@ -849,6 +893,7 @@ s64 Process::syscall() {
     case 34:
     case 35:
     case 36:
+    case 37:
     case 38:
     case 276:
     case 46:

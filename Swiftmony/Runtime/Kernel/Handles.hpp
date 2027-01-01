@@ -73,6 +73,8 @@ struct FileNotifications {
 
 struct Descriptor {
     File file;
+    std::shared_ptr<Scratch::Entry> inode;
+    uint64_t number() const { return inode ? inode->id : std::hash<std::string>{}(file.path); }
     uint64_t offset = 0;
     std::shared_ptr<Storage> bytes;
     int flags = 0;

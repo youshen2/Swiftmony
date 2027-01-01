@@ -9,11 +9,11 @@
 using Bytes = File::Bytes;
 Ethernet::Ethernet(Scratch &scratch) {
     for (auto dir : {"/sys/class/net", "/sys/devices/virtual/net"})
-        scratch.nodes[dir] = {S_IFDIR | 0755, {}};
+        scratch.nodes[dir] = scratch.makeNode(S_IFDIR | 0755);
     for (bool wan : {false, true}) {
         std::string name = wan ? "eth0" : "lo";
         auto path = "/sys/devices/virtual/net/" + name;
-        scratch.nodes[path] = {S_IFDIR | 0755, {}};
+        scratch.nodes[path] = scratch.makeNode(S_IFDIR | 0755);
         scratch.putText("/sys/class/net/" + name, "../../devices/virtual/net/" + name, S_IFLNK | 0777);
         scratch.putText(path + "/subsystem", "../../../../class/net", S_IFLNK | 0777);
         scratch.putText(path + "/address", wan ? "02:53:4d:00:02:0f\n" : "00:00:00:00:00:00\n");
@@ -21,12 +21,12 @@ Ethernet::Ethernet(Scratch &scratch) {
         scratch.putText(path + "/mtu", wan ? "1500\n" : "65536\n");
         scratch.putText(path + "/ifindex", wan ? "2\n" : "1\n");
         scratch.putText(path + "/uevent", "INTERFACE=" + name + "\nIFINDEX=" + (wan ? "2\n" : "1\n"));
-        scratch.nodes[path + "/statistics"] = {S_IFDIR | 0555, {}};
+        scratch.nodes[path + "/statistics"] = scratch.makeNode(S_IFDIR | 0555);
         for (auto field : {"flags", "operstate", "carrier", "statistics/rx_packets", "statistics/rx_bytes",
                            "statistics/tx_packets", "statistics/tx_bytes"}) {
             auto &node = scratch.nodes[path + "/" + field];
-            node.mode = S_IFREG | 0444;
-            node.control = true;
+            node = scratch.makeNode(S_IFREG | 0444);
+            node->control = true;
         }
     }
 }

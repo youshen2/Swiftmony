@@ -9,8 +9,8 @@ void Scratch::addGroup(const std::string &path, const std::string &root, const s
     auto &settings = it->second.settings;
     auto file = [&](std::string name, std::string value = {}, bool writable = true) {
         auto &node = nodes[path + "/" + name];
-        node = {static_cast<uint32_t>(S_IFREG | (writable ? 0644 : 0444)), {}};
-        node.control = true;
+        node = makeNode(S_IFREG | (writable ? 0644 : 0444));
+        node->control = true;
         if (!value.empty())
             settings.emplace(name, std::move(value));
     };
@@ -58,7 +58,7 @@ void Scratch::mountGroups(const std::string &path, const std::string &options) {
     addGroup(path, path, controller);
     auto prefix = path + "/";
     for (auto it = nodes.lower_bound(prefix); it != nodes.end() && it->first.starts_with(prefix); ++it)
-        if (S_ISDIR(it->second.mode))
+        if (S_ISDIR(it->second->mode))
             addGroup(it->first, path, controller);
 }
 
@@ -125,7 +125,7 @@ s64 Process::writeControl(const std::string &path, std::string input) {
         return -22;
     while (!input.empty() && (input.back() == '\n' || input.back() == 0))
         input.pop_back();
-    bool manage = !uid || (capabilities[0] & (1u << 21)) || uid == scratch->nodes.at(path).uid ||
+    bool manage = !uid || (capabilities[0] & (1u << 21)) || uid == scratch->nodes.at(path)->uid ||
                   (g.controller == "memory" && uid == 1111);
     if (name == "tasks" || name == "cgroup.procs") {
         int id;
@@ -174,7 +174,7 @@ int Process::removeGroup(const std::string &path) {
     auto &nodes = scratch->nodes;
     auto first = nodes.lower_bound(prefix), end = first;
     while (end != nodes.end() && end->first.starts_with(prefix)) {
-        if (!end->second.control)
+        if (!end->second->control)
             return -16;
         ++end;
     }

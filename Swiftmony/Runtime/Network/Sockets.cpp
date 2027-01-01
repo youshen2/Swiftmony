@@ -72,7 +72,7 @@ void connectPair(const std::shared_ptr<Endpoint> &a, const std::shared_ptr<Endpo
 // sysfs write requests a new notification without modifying those fields.
 void Scratch::emitUevent(const std::string &path, const std::string &action, Endpoint *destination) {
     auto device = parent(path).substr(4);
-    auto properties = nodes.at(path).data->read();
+    auto properties = nodes.at(path)->data->read();
     std::replace(properties.begin(), properties.end(), u8{'\n'}, u8{0});
     Packet message;
     auto field = [&](const std::string &value) {

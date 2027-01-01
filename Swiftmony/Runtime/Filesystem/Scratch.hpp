@@ -7,9 +7,12 @@ struct Endpoint;
 struct Scratch {
     struct Entry {
         uint32_t mode;
+        uint64_t id;
+        uint32_t links = 1;
         std::shared_ptr<Storage> data;
         uint32_t uid = 0, gid = 0;
         timespec accessed{}, modified{}, changed{};
+        std::map<std::string, File::Bytes> attributes;
         bool control = false;
         uint32_t project = 0;
         bool inheritProject = false;
@@ -21,7 +24,25 @@ struct Scratch {
     bool systemBoot = false;
     std::shared_ptr<size_t> available = std::make_shared<size_t>(512 << 20);
     std::shared_ptr<size_t> dataFree = std::make_shared<size_t>(4ull << 30);
-    std::map<std::string, Entry> nodes;
+    // Directory entries and open descriptors share an inode. Its link count
+    // counts names only, independently of descriptors and file mappings.
+    uint64_t nextInode = 1;
+    std::map<std::string, std::shared_ptr<Entry>> nodes;
+    std::shared_ptr<Entry> makeNode(uint32_t mode, std::shared_ptr<Storage> data = {}) {
+        auto entry = std::make_shared<Entry>();
+        entry->mode = mode;
+        entry->id = nextInode++;
+        entry->data = std::move(data);
+        return entry;
+    }
+    std::shared_ptr<Entry> inode(const std::string &path) const {
+        auto it = nodes.find(path);
+        return it == nodes.end() ? nullptr : it->second;
+    }
+    uint64_t number(const std::string &path) const {
+        auto node = inode(path);
+        return node ? node->id : std::hash<std::string>{}(path);
+    }
     struct ControlGroup {
         std::string root, controller;
         std::map<std::string, std::string> settings;
@@ -29,7 +50,7 @@ struct Scratch {
     std::map<std::string, ControlGroup> cgroups;
     void addGroup(const std::string &path, const std::string &root, const std::string &controller);
     void mountGroups(const std::string &path, const std::string &controller);
-    std::map<std::string, std::map<std::string, File::Bytes>> attributes;
+    std::map<std::string, std::map<std::string, File::Bytes>> imageAttributes;
     std::map<std::string, std::weak_ptr<Storage>> cached;
     std::map<std::string, std::weak_ptr<Endpoint>> sockets;
     std::vector<std::weak_ptr<Endpoint>> ueventListeners;
@@ -39,8 +60,12 @@ struct Scratch {
     void powerDevices();
     void setBattery(uint8_t percent, bool charging, bool plugged);
     void putText(const std::string &path, const std::string &value, uint32_t mode = S_IFREG | 0444) {
-        nodes[path] = {mode, std::make_shared<Storage>(File::Bytes(value.begin(), value.end()))};
+        auto &node = nodes[path];
+        if (!node)
+            node = makeNode(mode);
+        node->data = std::make_shared<Storage>(File::Bytes(value.begin(), value.end()));
     }
+    int link(const std::string &from, const std::string &to, const std::shared_ptr<Entry> &entry);
     int rename(const std::string &oldPath, const std::string &newPath, uint32_t flags);
     Scratch() {
         for (auto path : {"/data",
@@ -74,33 +99,33 @@ struct Scratch {
                           "/sys/devices",
                           "/sys/devices/virtual",
                           "/sys/devices/system"})
-            nodes[path] = {S_IFDIR | 0755, {}};
-        nodes["/dev/swiftmony"] = {S_IFDIR | 0755, {}};
-        nodes["/sys/fs/cgroup"] = {S_IFDIR | 0755, {}};
-        nodes["/dev/swiftmony/display"] = {S_IFCHR | 0660, {}};
-        nodes["/dev/swiftmony/gpu"] = {S_IFCHR | 0660, {}};
-        nodes["/dev/swiftmony/video"] = {S_IFCHR | 0660, {}};
-        nodes["/dev/swiftmony/audio"] = {S_IFCHR | 0660, {}};
-        nodes["/dev/swiftmony/keys"] = {S_IFCHR | 0400, {}};
+            nodes[path] = makeNode(S_IFDIR | 0755);
+        nodes["/dev/swiftmony"] = makeNode(S_IFDIR | 0755);
+        nodes["/sys/fs/cgroup"] = makeNode(S_IFDIR | 0755);
+        nodes["/dev/swiftmony/display"] = makeNode(S_IFCHR | 0660);
+        nodes["/dev/swiftmony/gpu"] = makeNode(S_IFCHR | 0660);
+        nodes["/dev/swiftmony/video"] = makeNode(S_IFCHR | 0660);
+        nodes["/dev/swiftmony/audio"] = makeNode(S_IFCHR | 0660);
+        nodes["/dev/swiftmony/keys"] = makeNode(S_IFCHR | 0400);
         inputDevices();
         powerDevices();
-        nodes["/sys/devices/system/cpu"] = {S_IFDIR | 0755, {}};
+        nodes["/sys/devices/system/cpu"] = makeNode(S_IFDIR | 0755);
         const std::string cpus = "/sys/devices/system/cpu/";
         for (auto path : {"online", "possible", "present"})
             putText(cpus + path, "0-" + std::to_string(Processor::count - 1) + "\n");
         for (unsigned i = 0; i < Processor::count; ++i) {
             auto path = cpus + "cpu" + std::to_string(i);
-            nodes[path] = {S_IFDIR | 0755, {}};
+            nodes[path] = makeNode(S_IFDIR | 0755);
             putText(path + "/online", "1\n");
         }
         for (auto name : {"binder", "hwbinder", "vndbinder", "ashmem", "access_token_id", "null", "zero",
                           "random", "urandom", "kmsg", "console", "tty"})
-            nodes[std::string("/dev/") + name] = {S_IFCHR | 0666, {}};
+            nodes[std::string("/dev/") + name] = makeNode(S_IFCHR | 0666);
     }
     std::shared_ptr<Storage> contents(const File &f) {
         auto it = nodes.find(f.path);
-        if (it != nodes.end() && it->second.data)
-            return it->second.data;
+        if (it != nodes.end() && it->second->data)
+            return it->second->data;
         bool immutable = S_ISREG(f.mode) && !f.path.starts_with("/proc/") && !f.path.starts_with("/sys/") &&
                          f.path != "/system/lib64/ndk/libteec.so";
         if (immutable) {
@@ -125,22 +150,24 @@ struct Scratch {
         auto dir = nodes.find(parent(path));
         if (dir == nodes.end())
             return -2;
-        if (!S_ISDIR(dir->second.mode))
+        if (!S_ISDIR(dir->second->mode))
             return -20;
         if (nodes.size() >= 65536)
             return -28;
         bool disk = path.starts_with("/data/") || path.starts_with("/storage/") || path.starts_with("/log/");
-        nodes[path] = {mode, S_ISREG(mode) ? std::make_shared<Storage>(disk ? dataFree : available, disk)
-                                           : nullptr};
-        if (dir->second.inheritProject) {
-            nodes[path].project = dir->second.project;
-            nodes[path].inheritProject = S_ISDIR(mode);
+        auto &node = nodes[path];
+        node = makeNode(mode);
+        if (S_ISREG(mode))
+            node->data = std::make_shared<Storage>(disk ? dataFree : available, disk);
+        if (dir->second->inheritProject) {
+            node->project = dir->second->project;
+            node->inheritProject = S_ISDIR(mode);
         }
         if (S_ISDIR(mode)) {
             if (configGroup(dir->first)) {
-                nodes[path + "/appid"] = {S_IFREG | 0644, std::make_shared<Storage>(available)};
+                nodes[path + "/appid"] = makeNode(S_IFREG | 0644, std::make_shared<Storage>(available));
                 if (dir->first == "@config/hmdfs")
-                    nodes[path + "/debug_type"] = {S_IFREG | 0644, std::make_shared<Storage>(available)};
+                    nodes[path + "/debug_type"] = makeNode(S_IFREG | 0644, std::make_shared<Storage>(available));
             }
             auto group = cgroups.find(dir->first);
             if (group != cgroups.end())

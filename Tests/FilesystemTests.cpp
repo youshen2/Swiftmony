@@ -1,0 +1,47 @@
+#include "Guest.hpp"
+#include "Filesystem/SystemData.hpp"
+#include <unistd.h>
+
+static void hardLinks(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto a = g.text("/data/a"), b = g.text("/data/b", 64), c = g.text("/data/c", 128);
+    auto name = g.text("user.test", 192), data = g.text("hello", 256);
+    constexpr u64 stat = Guest::buffer + 512;
+    auto fd = Guest::call(p, 56, -100, a, 66, 0600);
+    assert(fd >= 0 && Guest::call(p, 64, fd, data, 5) == 5);
+    assert(Guest::call(p, 7, fd, name, data, 5) == 0);
+    assert(Guest::call(p, 37, -100, a, -100, b) == 0);
+    assert(Guest::call(p, 37, -100, b, -100, g.text("/tmp/b", 320)) == -18);
+    assert(Guest::call(p, 80, fd, stat) == 0 && p.get<u32>(stat + 20) == 2);
+    auto ino = p.get<u64>(stat + 8);
+    assert(Guest::call(p, 291, -100, b, 0, 0x7ff, stat) == 0);
+    assert(p.get<u64>(stat + 32) == ino && p.get<u32>(stat + 16) == 2);
+    assert(Guest::call(p, 38, -100, a, -100, c) == 0);
+    assert(Guest::call(p, 52, fd, 0644) == 0);
+    assert(Guest::call(p, 79, -100, b, stat) == 0 && p.get<u32>(stat + 16) == (S_IFREG | 0644));
+
+    char folder[] = "build/tests/archive-XXXXXX";
+    assert(mkdtemp(folder));
+    uint8_t key[32];
+    arc4random_buf(key, sizeof key);
+    SystemData archive{std::string(folder) + "/data.aea", key};
+    archive.save(p);
+    Guest restored(firmware);
+    archive.restore(restored.p);
+    auto &fs = *restored.p.scratch;
+    auto node = fs.inode("/data/b");
+    assert(node && node == fs.inode("/data/c") && node->links == 2);
+    assert(node->data->length == 5 && node->attributes.at("user.test") == node->data->read());
+    assert(unlink(archive.path.c_str()) == 0 && rmdir(folder) == 0);
+
+    assert(Guest::call(p, 35, -100, c) == 0 && Guest::call(p, 35, -100, b) == 0);
+    auto replacement = Guest::call(p, 56, -100, a, 66, 0600);
+    assert(replacement >= 0 && Guest::call(p, 80, replacement, stat) == 0 && p.get<u64>(stat + 8) != ino);
+    assert(Guest::call(p, 80, fd, stat) == 0 && p.get<u32>(stat + 20) == 0);
+    assert(Guest::call(p, 10, fd, name, stat, 5) == 5 && memcmp(p.pointer(stat, Read), "hello", 5) == 0);
+}
+
+void filesystemTests(const char *firmware) {
+    hardLinks(firmware);
+}

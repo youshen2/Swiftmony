@@ -15,10 +15,11 @@ void sm_device_battery(SMDevice *device, uint8_t percent, bool charging, bool pl
 }
 
 void Scratch::powerDevices() {
-    nodes[root] = nodes["/sys/class/power_supply"] = {S_IFDIR | 0755, {}};
+    nodes[root] = makeNode(S_IFDIR | 0755);
+    nodes["/sys/class/power_supply"] = makeNode(S_IFDIR | 0755);
     for (auto name : {"battery", "usb"}) {
         auto path = root + "/" + name;
-        nodes[path] = {S_IFDIR | 0755, {}};
+        nodes[path] = makeNode(S_IFDIR | 0755);
         putText(std::string("/sys/class/power_supply/") + name, path, S_IFLNK | 0777);
         putText(path + "/subsystem", "/sys/class/power_supply", S_IFLNK | 0777);
     }
