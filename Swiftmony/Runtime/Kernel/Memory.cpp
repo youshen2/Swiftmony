@@ -1,5 +1,6 @@
 // Implements the arm64emu-user CPU hooks using isolated guest pages.
 #include "Memory.hpp"
+#include <utility>
 
 extern "C" {
 int g_dbg = 0, g_trace = 0;
@@ -135,7 +136,30 @@ void AddressSpace::invalidate(const Storage *file) {
     }
 }
 
+void AddressSpace::invalidate(u64 at, u64 end) {
+    // A large mmap can cover every set without touching any cached page.
+    // Check both data ways and the independent instruction tag only once.
+    auto affected = [&](u64 base) { return base >= at && base < end; };
+    auto limit = std::min(end, at + cache.size() * pageSize);
+    for (auto address = at; address < limit; address += pageSize) {
+        auto i = (address >> 12) % cache.size();
+        if (affected(alternate[i].base)) {
+            alternate[i] = {};
+            fast[i].second = {};
+        }
+        if (affected(cache[i].base)) {
+            cache[i] = std::exchange(alternate[i], {});
+            fast[i].first = std::exchange(fast[i].second, {});
+        }
+        if (affected(executable[i].base))
+            executable[i] = {};
+    }
+}
+
 void AddressSpace::unmap(u64 at, u64 end) {
+    auto next = regions.lower_bound(end);
+    if (next == regions.begin() || std::prev(next)->second.end <= at)
+        return;
     invalidate(at, end);
     split(at);
     split(end);

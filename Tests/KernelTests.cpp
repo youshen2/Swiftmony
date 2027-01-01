@@ -60,7 +60,12 @@ static void translations(const char *firmware) {
     g.text("first");
     p.put(b, "second", 7);
     assert(p.stringAt(a) == "first" && p.stringAt(b) == "second");
+    constexpr auto slot = (a >> 12) % A64_DTLB_ENTRIES;
+    p.map(b + pageSize, b - a, Read);
+    assert(p.vm->protect(b + pageSize, b + pageSize + (b - a), Read | Write));
+    assert(p.vm->fast[slot].first.write_tag && p.vm->fast[slot].second.write_tag);
     assert(Guest::call(p, 226, a, pageSize, Read) == 0);
+    assert(p.vm->cache[slot].base == b && p.vm->fast[slot].first.write_tag);
     assert(!p.pointer(a, Write) && p.stringAt(a) == "first");
     assert(Guest::call(p, 233, b, pageSize, 4) == 0);
     assert(p.get<int>(b) == 0 && p.stringAt(a) == "first");

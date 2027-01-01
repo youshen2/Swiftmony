@@ -65,16 +65,7 @@ struct AddressSpace {
         executable.fill({});
     }
     void invalidate(const Storage *file);
-    void invalidate(u64 at, u64 end) {
-        if (end - at >= cache.size() * pageSize)
-            return flush();
-        for (; at < end; at += pageSize) {
-            auto index = (at >> 12) % cache.size();
-            cache[index] = alternate[index] = {};
-            fast[index] = {};
-            executable[index] = {};
-        }
-    }
+    void invalidate(u64 at, u64 end);
     std::shared_ptr<AddressSpace> fork() {
         flush();
         return std::make_shared<AddressSpace>(*this);
