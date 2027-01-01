@@ -165,6 +165,7 @@ void Kernel::reap() {
             if (driver)
                 driver->exit(p.pid, p.tid, last);
         if (last) {
+            ++binderRevision; // exit can queue dead replies and death notifications
             auto parent = find(p.group->parent);
             if (parent) {
                 int sig = p.group->exitSignal;

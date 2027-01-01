@@ -40,6 +40,10 @@ struct Process : Machine {
     Binder::Reader binderReader{};
     std::vector<std::shared_ptr<Events>> eventSources;
     u64 waitToken() const {
+        // A blocked BINDER_WRITE_READ only observes its Binder queues
+        // and descriptor closures. Pollers can also watch unrelated I/O.
+        if (wait == Wait::Binder)
+            return kernel->binderRevision + table->closed;
         // A timer or event counter cannot become ready on unrelated I/O.
         // Timed wakeups and signals are handled separately by the scheduler.
         if (!eventSources.empty()) {
@@ -48,7 +52,7 @@ struct Process : Machine {
                 token += source->revision;
             return token;
         }
-        return kernel->revision + (pollsBinder || wait == Wait::Binder ? kernel->binderRevision : 0);
+        return kernel->revision + (pollsBinder ? kernel->binderRevision : 0);
     }
     u64 deadline = 0, wakeTime = 0, wallDeadline = 0;
     u64 now() const { return kernel->now(); }

@@ -354,6 +354,8 @@ static void binderWaits(const char *firmware) {
     auto &peer = g.kernel.binder(0).peers.at(p.pid);
     auto &thread = peer.threads.at(p.tid);
     assert(p.wait == Process::Wait::Binder);
+    ++g.kernel.revision;
+    assert(p.waitRevision == p.waitToken());
     peer.queue.push_back({0x7206}); // BR_TRANSACTION_COMPLETE
     assert(!p.binderReader.ready(p.table->closed)); // not a looper
     thread.queue.push_back({0x7206});
@@ -369,6 +371,7 @@ static void binderWaits(const char *firmware) {
     assert(p.binderReader.ready(p.table->closed));
     peer.queue.clear();
     assert(p.table->close(fd) == 0 && p.binderReader.ready(p.table->closed));
+    assert(p.waitRevision != p.waitToken());
     p.dispatch();
     assert(!thread.sleeping && p.wait == Process::Wait::None && (s64)p.cpu.x[0] == -9);
 }
