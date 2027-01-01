@@ -3,6 +3,7 @@
 #include "../Devices/Display.hpp"
 #include "Binder.hpp"
 #include "../Filesystem/SystemData.hpp"
+#include "../../../Drivers/GraphicsABI.hpp"
 #include <chrono>
 
 Kernel::Kernel() {
@@ -78,9 +79,14 @@ void Process::dispatch() {
     if (wait == Wait::None) {
         finishWait(result);
         switch (nr) {
+        case 29:
+            // A synchronous graphics command changes no descriptor readiness.
+            // A frame can issue hundreds of these between two real I/O events.
+            if (cpu.x[1] == gpu::Dispatch)
+                break;
+            [[fallthrough]];
         case 21:
         case 24:
-        case 29:
         case 35:
         case 57:
         case 63:
