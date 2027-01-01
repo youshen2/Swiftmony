@@ -43,6 +43,12 @@ s64 Process::cloneTask() {
     if ((flags & 0x100) && !(flags & 0x4000))
         child->signalStack = {};
     child->robustList = 0;
+    if (resetPolicy) {
+        if (priority)
+            child->policy = child->priority = 0;
+        child->nice = std::max(0, nice);
+        child->resetPolicy = false;
+    }
     child->inheritedNice = 20;
     child->pending = 0;
     child->signals.clear();

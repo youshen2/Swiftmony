@@ -42,6 +42,9 @@ struct Process : Machine {
     }
     Credential credentials() const { return {pid, uid, gid}; }
     int uid = 0, gid = 0, nice = 0;
+    int policy = 0, priority = 0;
+    bool resetPolicy = false;
+    s64 schedulingCall();
     int addFile(GuestHandle file, int flags = 0, int first = 0);
     u64 peakRSS() const { return std::max<u64>(group->maxRSS, vm->modified.size() * 4); }
     s64 resourceCall();
@@ -108,7 +111,11 @@ struct Process : Machine {
     u32 futexMask = ~0u;
     int piOwner = 0, inheritedNice = 20;
     u64 piQueued = 0;
-    int effectiveNice() const { return std::min(nice, inheritedNice); }
+    int effectiveNice() const {
+        // Keep a bounded time slice even for FIFO/RR so the host remains responsive.
+        return std::min(priority ? -20 - priority : policy == 5 ? 19 : nice, inheritedNice);
+    }
+    u64 quantum() const { return 65536 - 2048 * effectiveNice(); }
     void inheritPriority();
     s64 handOffPriority(Futex key, u64 address, int owner, bool died);
     u64 robustList = 0;

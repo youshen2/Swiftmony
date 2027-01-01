@@ -33,9 +33,34 @@ static void resources(const char *firmware) {
     assert(Guest::call(p, 153, addr) > 0 && p.get<u64>(addr + 16) == 123);
 }
 
+static void scheduling(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr u64 addr = Guest::buffer;
+    int priority = 10;
+    p.put(addr, &priority, 4);
+    auto normal = p.quantum();
+    assert(Guest::call(p, 119, 0, 0x40000002, addr) == 0);
+    assert(Guest::call(p, 120) == 0x40000002 && p.quantum() > normal);
+    assert(Guest::call(p, 275, 0, addr, 48) == 0 && p.get<int>(addr + 20) == 10);
+    assert(Guest::call(p, 127, 0, addr + 48) == 0 && p.get<u64>(addr + 56) == p.nanoseconds(p.quantum()));
+    int child = (int)Guest::call(p, 220, 17);
+    assert(Guest::call(p, 120, child) == 0);
+    assert(Guest::call(p, 274, child, addr) == 0 && Guest::call(p, 120, child) == 0x40000002);
+    assert(Guest::call(p, 121, child, addr) == 0 && p.get<int>(addr) == 10);
+    assert(Guest::call(p, 274, 0, addr) == -7 && p.get<u32>(addr) == 48);
+    assert(Guest::call(p, 121, 9999, addr) == -3);
+
+    p.capabilities[0] = 0;
+    assert(Guest::call(p, 118, 0, addr) == -1);
+    assert(Guest::call(p, 140, 0, 0, -2) == -13);
+    assert(Guest::call(p, 140, 1, 0, 7) == 0 && Guest::call(p, 141, 0, child) == 13);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2)
         return 2;
     resources(argv[1]);
+    scheduling(argv[1]);
     std::cout << "Guest kernel tests passed\n";
 }

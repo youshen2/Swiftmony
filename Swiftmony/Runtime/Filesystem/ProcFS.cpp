@@ -215,11 +215,17 @@ File Process::procFile(const std::string &path, bool follow) {
         auto threads = std::count_if(kernel->tasks.begin(), kernel->tasks.end(),
                                      [&](auto &item) { return item.second->pid == t->pid; });
         if (name == "stat") {
-            result << t->tid << " (" << t->threadName << ") R " << t->group->parent << " " << t->group->pgid
-                   << " " << t->group->sid << " 0 0 0 0 0 0 0 " << nanoseconds(t->cpu.icount) / 10000000
-                   << " 0 0 0 20 0 " << threads << " 0 0 0 " << t->vm->modified.size();
+            auto &group = *t->group;
+            bool leader = t->tid == t->pid && path.find("/task/") == path.npos;
+            auto cpuTime = leader ? group.cpuTime : nanoseconds(t->cpu.icount);
+            auto priority = t->priority ? -1 - t->priority : t->nice + 20;
+            result << t->tid << " (" << t->threadName << ") " << (t->wait == Wait::None ? 'R' : 'S')
+                   << " " << group.parent << " " << group.pgid << " " << group.sid << " 0 0 0 0 0 0 0 "
+                   << cpuTime / 10000000 << " 0 " << group.childrenTime / 10000000 << " 0 " << priority
+                   << " " << t->nice << " " << threads << " 0 0 0 " << t->vm->modified.size();
             for (int field = 25; field <= 52; ++field)
-                result << " " << (field == 39 ? t->processor() : 0);
+                result << " " << (field == 39 ? (int)t->processor() : field == 40 ? t->priority
+                                                                      : field == 41 ? t->policy : 0);
             return text(result.str() + "\n");
         }
         result << "Name:\t" << t->threadName << "\nState:\t" << (t->wait == Wait::None ? "R" : "S")

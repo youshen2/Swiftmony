@@ -231,7 +231,7 @@ void Process::runSlice() {
     u32 insn = 0;
     yielded = false;
     fpcr_host_sync(cpu.fpcr);
-    u64 limit = cpu.icount + (u64)(65536 - 2048 * effectiveNice());
+    u64 limit = cpu.icount + quantum();
     while (!exited && wait == Wait::None && cpu.icount < limit && !yielded) {
         if (interrupted && cpu.pc == 0xffff0000) {
             auto count = cpu.icount;

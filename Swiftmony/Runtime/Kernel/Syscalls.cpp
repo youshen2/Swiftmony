@@ -933,14 +933,16 @@ s64 Process::syscall() {
         put(x[2], &t->affinity, 8);
         return 8;
     }
+    case 118:
     case 119:
     case 120:
-        return 0;
-    case 121: {
-        int prio = 0;
-        put(x[1], &prio, 4);
-        return 0;
-    }
+    case 121:
+    case 127:
+    case 140:
+    case 141:
+    case 274:
+    case 275:
+        return schedulingCall();
     case 124:
         yielded = true;
         return 0;
@@ -1024,18 +1026,6 @@ s64 Process::syscall() {
     case 240:
     case 424:
         return signalCall();
-    case 140:
-    case 141: {
-        auto t = x[1] == 0                           ? this
-                 : kernel->tasks.contains((int)x[1]) ? kernel->tasks.at((int)x[1]).get()
-                                                     : nullptr;
-        if (!t)
-            return -3;
-        if (x[8] == 141)
-            return 20 - t->nice;
-        t->nice = std::clamp((int)x[2], -20, 19);
-        return 0;
-    }
     case 142:
         throw std::runtime_error("鸿蒙请求重启，当前进程已停止。");
     case 90:
