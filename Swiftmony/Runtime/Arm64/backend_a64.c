@@ -6,8 +6,9 @@
  *   x27 = JitEnv*, x28 = CPU*        (callee-saved, survive helper calls)
  *   x5-x8                            code base, targets, ITLB, DTLB (caller-saved)
  *   x16/x17                          emitter scratch (IP0/IP1)
+ *   x24 = guest page base            survives calls and same-page branches
  *   x25 = limit, x26 = icount        scheduler state for the current chain
- *   x19-x24, x9-x15                  allocatable pool (guest values)
+ *   x19-x23, x9-x15                  allocatable pool (guest values)
  *
  * Guest NZCV maps 1:1 onto host NZCV: S-ops emit native ADDS/SUBS/ANDS and
  * consumers use native B.cond/CSEL/CCMP. Because MRS reads NZCV without
@@ -23,8 +24,9 @@
 #include <string.h>
 enum { FL_MEM, FL_HOST };
 
-enum { REG_CODE = 5, REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8, REG_LIMIT = 25, REG_COUNT = 26 };
-static const u8 pool[] = { 19, 20, 21, 22, 23, 24,
+enum { REG_CODE = 5, REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8,
+       REG_PAGE = 24, REG_LIMIT = 25, REG_COUNT = 26 };
+static const u8 pool[] = { 19, 20, 21, 22, 23,
                            9, 10, 11, 12, 13, 14, 15 };
 #define POOL_N ((int)sizeof pool)
 #define HREG_N 32
@@ -283,7 +285,7 @@ static void invalidate_all(BE *be) {
  * path stores every dirty mapped vreg before its call (dirty bits kept: the
  * fast path never ran those stores) and reloads the caller-saved-mapped ones
  * after, so both paths converge on the same allocator state. The
- * callee-saved registers (x19-x24) stay resident. */
+ * callee-saved registers (x19-x23) stay resident. */
 static int is_caller_saved(int h) { return h >= 9 && h <= 15; }
 
 /* V-register cache counterparts (defined after the q-load/store encoders). */
@@ -341,7 +343,7 @@ static int flags_next_use(const IRBlock *ir, int i) {
             case IRO_ADDS: case IRO_SUBS: case IRO_ADDIS: case IRO_SUBIS:
             case IRO_ANDS: case IRO_BICS: case IRO_ANDIS:
                 return FLAGS_DEAD;               /* redefined unread */
-            case IRO_NOP: case IRO_MOVI: case IRO_MOV: case IRO_MOVK:
+            case IRO_NOP: case IRO_MOVI: case IRO_PCREL: case IRO_MOV: case IRO_MOVK:
             case IRO_CPULD: case IRO_CPUST:
             case IRO_ADD: case IRO_SUB: case IRO_ADDI: case IRO_SUBI:
             case IRO_AND: case IRO_BIC: case IRO_ORR: case IRO_ORN:
@@ -396,6 +398,26 @@ static void icount_add(BE *be, u32 n) {
         ei(be->e, 0x91000000u | (n << 10) | (REG_COUNT << 5) | REG_COUNT);
 }
 
+static int enc_addsub_imm(Emit *e, int sub, unsigned rd, unsigned rn, u64 imm);
+static u32 enc_andi64(unsigned rd, unsigned rn, unsigned immr, unsigned imms);
+
+/* Several processes can map the same image at different addresses. Use
+ * the runtime page for every guest PC, including helper and fault paths. */
+static void guest_address(BE *be, unsigned rd, u64 address) {
+    u64 delta = address - (be->b->pc & ~4095ULL);
+    int sub = (s64)delta < 0;
+    u64 distance = sub ? -delta : delta;
+    Emit *e = be->e;
+    if (enc_addsub_imm(e, sub, rd, REG_PAGE, distance)) return;
+    if (distance < (1u << 24)) {
+        enc_addsub_imm(e, sub, rd, REG_PAGE, distance & ~4095ULL);
+        enc_addsub_imm(e, sub, rd, rd, distance & 4095);
+    } else {
+        emit_imm64(e, rd, delta);
+        ei(e, enc_addr(rd, REG_PAGE, rd));
+    }
+}
+
 static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
     Emit *e = be->e;
     icount_add(be, icnt);
@@ -421,7 +443,7 @@ static void exit_stub(BE *be, u64 target_pc, u32 icnt) {
         ei(e, enc_br(16));
         fwd_here(e, miss);
     }
-    emit_imm64(e, 16, target_pc);
+    guest_address(be, 16, target_pc);
     if (local) ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
     b_to(e, local ? be->env->epilogue_rx : be->env->chain_rx);
 }
@@ -449,6 +471,8 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     ei(e, enc_mov(1, 27, 0));                     /* mov x27, x0            */
     ei(e, enc_ldr(3, 28, 0, (unsigned)offsetof(JitEnv, c)));
     load_tables(e);
+    ei(e, enc_ldr(3, REG_PAGE, 28, (unsigned)OFF_PC));
+    ei(e, enc_andi64(REG_PAGE, REG_PAGE, 52, 51)); /* pc & ~4095 */
     ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
     ei(e, enc_ldr(3, REG_LIMIT, 27, (unsigned)offsetof(JitEnv, limit)));
     ei(e, enc_br(1));                             /* br x1                  */
@@ -525,10 +549,10 @@ static void emit_chain(Emit *e) {
                    "code table indexing");
     ei(e, enc_ubfm(1, 1, 16, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
     ei(e, enc_addr(0, REG_ITLB, 1) | (5u << 10));
-    ei(e, enc_andi64(1, 16, 52, 53));         /* pc & ~4092, retain misalignment */
+    ei(e, enc_andi64(REG_PAGE, 16, 52, 53));         /* pc & ~4092, retain misalignment */
     ei(e, enc_ldstp64(1, 0, 2, 17, 0, offsetof(CodePage, base)));
     ei(e, enc_ldstp64(1, 0, 3, REG_TARGETS, 0, offsetof(CodePage, current)));
-    ei(e, enc_cmp(1, 2));
+    ei(e, enc_cmp(REG_PAGE, 2));
     u8 *miss = bcond_fwd(e, 1);
     u8 *empty = cbz_fwd(e, 1, 3);
     /* Both pointers stay valid across page reuse. Overlap the table load
@@ -678,7 +702,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
 
 /* k same-base constant-offset accesses behind ONE span-checked probe. The
  * bail path re-runs every access through its helper in program order, each
- * with its own baked pc and fault exit; va0 survives the calls in a JitEnv
+ * with its own guest pc and fault exit; va0 survives the calls in a JitEnv
  * spill slot. */
 static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
     Emit *e = be->e;
@@ -779,7 +803,7 @@ static void emit_memory_exit(BE *be, const MemoryExit *m) {
                  : o->op == IRO_LDV ? (unsigned)offsetof(JitEnv, helper_ldv)
                                     : (unsigned)offsetof(JitEnv, helper_stv);
         }
-        emit_imm64(e, arg, o->imm2pc);
+        guest_address(be, arg, o->imm2pc);
         ei(e, enc_movz(0, arg + 1, o->aux & 0xffff, 0));
         if (o->aux >> 16) ei(e, enc_movk(0, arg + 1, o->aux >> 16, 1));
         ei(e, enc_ldr(3, 16, 27, hoff));
@@ -989,7 +1013,7 @@ static void vop_slowpath2(BE *be, const IROp *o, u8 *slow, u8 *slow2, int res) {
     fwd_here(e, slow2);
     slow_store_dirty(be);
     ei(e, enc_mov(1, 0, 28));                    /* jit_exec1(c, pc, insn) */
-    emit_imm64(e, 1, o->imm2pc);
+    guest_address(be, 1, o->imm2pc);
     ei(e, enc_movz(0, 2, (u32)o->imm & 0xffff, 0));
     ei(e, enc_movk(0, 2, ((u32)o->imm >> 16) & 0xffff, 1));
     ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, helper_exec1)));
@@ -1813,7 +1837,7 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
     fwd_here(e, miss);
     slow_store_dirty(be);
     ei(e, enc_mov(1, 0, 28));                     /* jit_exec1(c, pc, insn) */
-    emit_imm64(e, 1, o->imm2pc);
+    guest_address(be, 1, o->imm2pc);
     ei(e, enc_movz(0, 2, (u32)o->imm & 0xffff, 0));
     ei(e, enc_movk(0, 2, ((u32)o->imm >> 16) & 0xffff, 1));
     ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, helper_exec1)));
@@ -1859,7 +1883,7 @@ int be_emit_block(Emit *e, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
 
     if (e->overflow) return -1;
     fwd_here(e, cold);
-    emit_imm64(e, 16, b->pc);
+    guest_address(&be, 16, b->pc);
     ei(e, enc_str(3, 16, 28, (unsigned)OFF_PC));
     exit_plain(&be, 0);
     for (MemoryExit *m = exits; m != be.next_exit && !e->overflow; ++m)
@@ -1873,7 +1897,7 @@ static void emit_call1(BE *be, const IROp *o) {
     materialize_flags(be);
     invalidate_all(be);
     ei(e, enc_mov(1, 0, 28));                     /* x0 = CPU* */
-    emit_imm64(e, 1, o->imm);                     /* x1 = guest pc */
+    guest_address(be, 1, o->imm);                     /* x1 = guest pc */
     ei(e, enc_movz(0, 2, o->aux & 0xffff, 0));    /* w2 = insn */
     ei(e, enc_movk(0, 2, o->aux >> 16, 1));
     ei(e, enc_ldr(3, 16, 27, (unsigned)offsetof(JitEnv, helper_exec1)));
@@ -1893,6 +1917,9 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
 
     switch (o->op) {
         case IRO_NOP:
+            break;
+        case IRO_PCREL:
+            guest_address(be, (unsigned)ra_def(be, o->dst), o->imm);
             break;
         case IRO_MOVI: {
             int hd = ra_def(be, o->dst);

@@ -136,18 +136,18 @@ struct NativeBlocks::Cache {
     static_assert(capacity <= (1u << 27), "AArch64 B displacement exceeds 128 MiB");
     static constexpr size_t reserve = 32 << 10;
     struct Page {
-        u64 identity = 0, base = 0, ticket = 0;
+        u64 identity = 0, ticket = 0;
         // Offset zero belongs to the entry thunk and denotes a cold slot.
         std::array<u32, pageSize / 4> entries{};
     };
-    // Keep two ways per slot so shared libraries and Ark code mapped at
-    // different guest addresses do not continuously evict one another.
+    // Native code is page-relative. Keep two ways per image bucket and
+    // leave per-mapping execute permissions to the address space's ITLB.
     struct Pair {
         std::unique_ptr<Page> recent, other;
-        Page *find(u64 identity, u64 base) {
-            if (recent && recent->identity == identity && recent->base == base)
+        Page *find(u64 identity) {
+            if (recent && recent->identity == identity)
                 return recent.get();
-            if (!other || other->identity != identity || other->base != base)
+            if (!other || other->identity != identity)
                 return nullptr;
             recent.swap(other);
             return recent.get();
@@ -162,7 +162,7 @@ struct NativeBlocks::Cache {
     static constexpr unsigned indexBits = 13;
     std::array<Pair, 1u << indexBits> pages;
     // Probe cold code without evicting a compiled page. These counters only
-    // guide compilation. Executable entries always match both image and PC.
+    // guide compilation. Only immutable image pages own native entries.
     struct Samples {
         u64 hash = 0;
         std::array<u8, pageSize / 4> heat{};
@@ -230,9 +230,9 @@ struct NativeBlocks::Cache {
 
     const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm, PDEnt *decoded) {
         u64 base = down(pc);
-        u64 hash = (imagePage + (base >> 12) * 0x9e3779b97f4a7c15ULL) * 0xbf58476d1ce4e5b9ULL;
+        u64 hash = imagePage * 0x9e3779b97f4a7c15ULL;
         auto &pair = pages[hash >> (64 - indexBits)];
-        auto *page = pair.find(imagePage, base);
+        auto *page = pair.find(imagePage);
         auto index = (pc - base) / 4;
         auto offset = page ? page->entries[index] : 0;
         if (!offset) {
@@ -251,7 +251,7 @@ struct NativeBlocks::Cache {
             heat = 0;
             if (!page) {
                 page = &pair.acquire();
-                *page = {imagePage, base, ++ticket};
+                *page = {imagePage, ++ticket};
             }
             published[segment].push_back(&page->entries[index]);
             offset = u32(entry - memory);

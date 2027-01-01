@@ -744,7 +744,7 @@ static int fe_ldst_extra(IRBlock *ir, u32 insn, u64 pc) {
              * negative value itself is undefined behaviour, for the same bits
              * (the decoders next door do it the same way). */
             s64 off = (s64)((u64)((s32)(insn << 8) >> 13) << 2);
-            ir_put(ir, IRO_MOVI, 1, VREG_TMP0, 0, 0, 0, pc + off, 0);
+            ir_put(ir, IRO_PCREL, 1, VREG_TMP0, 0, 0, 0, pc + off, 0);
             put_ld(ir, VREG_TMP0, 0, rt, 2, 1, 1, pc);
             return 1;
         }
@@ -947,7 +947,7 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             return FE_END;
         case PD_BL:
             ir->ninsns++;
-            ir_put(ir, IRO_MOVI, 1, 30, 0, 0, 0, next, 0);
+            ir_put(ir, IRO_PCREL, 1, 30, 0, 0, 0, next, 0);
             ir_put(ir, IRO_JMP, 0, 0, 0, 0, 0, pc + e->imm, 0);
             return FE_END;
         case PD_BCOND:
@@ -1003,7 +1003,7 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             u8 t = rx(e->rn);               /* read target before writing x30 */
             ir_put(ir, t == VREG_ZERO ? IRO_MOVI : IRO_MOV, 1, VREG_TMP0,
                    t == VREG_ZERO ? 0 : t, 0, 0, 0, 0);
-            ir_put(ir, IRO_MOVI, 1, 30, 0, 0, 0, next, 0);
+            ir_put(ir, IRO_PCREL, 1, 30, 0, 0, 0, next, 0);
             ir_put(ir, IRO_JMPIND, 0, 0, VREG_TMP0, 0, 0, 0, 0);
             return FE_END;
         }
@@ -1057,11 +1057,11 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             break;
         case PD_ADR:
             if (rx(e->rd) != VREG_ZERO)
-                ir_put(ir, IRO_MOVI, 1, e->rd, 0, 0, 0, pc + e->imm, 0);
+                ir_put(ir, IRO_PCREL, 1, e->rd, 0, 0, 0, pc + e->imm, 0);
             break;
         case PD_ADRP:
             if (rx(e->rd) != VREG_ZERO)
-                ir_put(ir, IRO_MOVI, 1, e->rd, 0, 0, 0,
+                ir_put(ir, IRO_PCREL, 1, e->rd, 0, 0, 0,
                        (pc & ~0xfffULL) + e->imm, 0);
             break;
 
@@ -1386,15 +1386,15 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
 
         /* literal: va = cur_insn_pc + imm (constant) */
         case PD_LDRLIT64:
-            ir_put(ir, IRO_MOVI, 1, VREG_TMP0, 0, 0, 0, pc + e->imm, 0);
+            ir_put(ir, IRO_PCREL, 1, VREG_TMP0, 0, 0, 0, pc + e->imm, 0);
             put_ld(ir, VREG_TMP0, 0, e->rd, 3, 0, 1, pc);
             break;
         case PD_LDRLIT32:
-            ir_put(ir, IRO_MOVI, 1, VREG_TMP0, 0, 0, 0, pc + e->imm, 0);
+            ir_put(ir, IRO_PCREL, 1, VREG_TMP0, 0, 0, 0, pc + e->imm, 0);
             put_ld(ir, VREG_TMP0, 0, e->rd, 2, 0, 0, pc);
             break;
         case PD_LDRLITV:   /* SIMD&FP literal (rm = byte count 4/8/16) */
-            ir_put(ir, IRO_MOVI, 1, VREG_TMP0, 0, 0, 0, pc + e->imm, 0);
+            ir_put(ir, IRO_PCREL, 1, VREG_TMP0, 0, 0, 0, pc + e->imm, 0);
             put_ldv(ir, VREG_TMP0, 0, e->rd, (unsigned)__builtin_ctz(e->rm), pc);
             break;
 

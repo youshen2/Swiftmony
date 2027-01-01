@@ -42,6 +42,7 @@ enum {
     IRO_NOP = 0,
     /* dst = imm / dst = a */
     IRO_MOVI,               /* dst, imm */
+    IRO_PCREL,              /* dst, imm = address relative to this code page */
     IRO_MOV,                /* dst, a */
     IRO_MOVK,               /* dst, a, imm = imm16<<sh, cc = sh: keep other bits */
 

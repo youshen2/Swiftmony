@@ -93,30 +93,34 @@ static void mappedResize(const char *firmware) {
 static void executableImages(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
-    constexpr u64 pc = 0x20000;
+    constexpr u64 pc = 0x20000, alias = 0x4802223000;
     // Different libraries reuse the same address across exec and unmap.
     for (u32 value : {17, 42}) {
-        // The same ADR word must use each execution site's PC.
-        u32 code[] = {0x1000000au, 0x52800009u | (value << 5), 0xd4000001u};
+        // ADR, ADRP, a literal load and BL must follow the active mapping.
+        u32 code[] = {0x1000000a, 0xb000000b, 0x18000069, 0x94000001, 0xd4000001, value};
         File::Bytes bytes(pageSize);
         memcpy(bytes.data(), code, sizeof code);
-        memcpy(bytes.data() + 16, code, sizeof code);
+        memcpy(bytes.data() + 32, code, sizeof code);
         auto image = std::make_shared<Storage>(std::move(bytes), true);
         p.vm->install(pc, {pc + pageSize, Read | Execute, false, image, 0, "/system/test"});
+        p.vm->install(alias, {alias + pageSize, Read | Execute, false, image, 0, "/system/test"});
         auto &slot = p.vm->executable[(pc >> 12) % p.vm->executable.size()];
         assert(!slot.targets);
         for (int i = 0; i < 16; ++i) {
-            auto entry = pc + (i % 2) * 16;
+            auto base = (i & 2) ? alias : pc;
+            auto entry = base + (i % 2) * 32;
             p.cpu.pc = entry;
             p.cpu.x[8] = 124; // sched_yield
             p.cpu.x[9] = 0;
             auto before = p.cpu.icount;
             p.runSlice();
-            assert(p.cpu.icount == before + 3 && p.cpu.x[10] == entry);
-            assert(p.cpu.x[9] == value && p.cpu.pc == entry + sizeof code);
+            assert(p.cpu.icount == before + 5 && p.cpu.x[10] == entry && p.cpu.x[11] == base + pageSize);
+            assert(p.cpu.x[9] == value && p.cpu.x[30] == entry + 16 && p.cpu.pc == entry + 20);
         }
-        if (g.kernel.nativeBlocks.enabled())
+        if (g.kernel.nativeBlocks.enabled()) {
             assert(slot.targets && slot.targets[0]);
+            assert(slot.targets == p.vm->executable[(alias >> 12) % p.vm->executable.size()].targets);
+        }
     }
 }
 
@@ -159,9 +163,11 @@ static void chainedPages(const char *firmware) {
         p.runSlice();
     }
     assert(p.get<u64>(Guest::buffer + 24) == 456);
+    constexpr u64 alias = 0x4802223000;
+    p.vm->install(alias, {alias + pageSize, Read | Execute, false, image, 0, "/system/test"});
     constexpr u64 edge = Guest::buffer + 2 * pageSize - 8;
     for (int reg : {1, 2}) {
-        p.cpu.pc = pc + 64;
+        p.cpu.pc = alias + 64;
         p.cpu.x[1] = Guest::buffer;
         p.cpu.x[reg] = edge;
         p.cpu.x[3] = p.cpu.x[5] = 99;
@@ -172,6 +178,7 @@ static void chainedPages(const char *firmware) {
             assert(false);
         } catch (const std::runtime_error &) {
             assert(p.exception == EC_DABORT_LOWER + 1 && p.faultAddress == edge);
+            assert(p.cpu.cur_insn_pc == alias + 64 + reg * 4);
             assert(p.cpu.nzcv == 0x60000000);
             if (reg == 1)
                 assert(p.cpu.x[3] == 99 && p.cpu.x[5] == 99);
