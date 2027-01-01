@@ -89,9 +89,29 @@ static void closeRange(const char *firmware) {
     assert(Guest::call(child, 436, 3, 3) == 0 && child.table->closeOnExec.empty());
 }
 
+// Reproduce the installer lookups from Droidmony tests/access.c.
+static void accessChecks(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto root = Guest::call(p, 56, -100, g.text("/data"), 0x4000);
+    auto file = g.text("f", 64), link = g.text("l", 128);
+    auto fd = Guest::call(p, 56, root, file, 66, 0600);
+    assert(fd >= 0 && Guest::call(p, 36, g.text("missing", 192), root, link) == 0);
+    assert(Guest::call(p, 439, root, link, 0, 0x100) == 0);
+    assert(Guest::call(p, 439, root, link) == -2);
+    assert(Guest::call(p, 439, root, file, 6, 0x100) == 0);
+    assert(Guest::call(p, 439, root, file, 1, 0x100) == -13);
+    assert(Guest::call(p, 439, root, file, 0, 0x8000) == -22);
+    assert(Guest::call(p, 48, 500, file) == -9 && Guest::call(p, 48, fd, file) == -20);
+    assert(Guest::call(p, 439, fd, g.text("", 256), 0, 0x1000) == 0);
+    p.uid = 100;
+    assert(Guest::call(p, 48, root, file, 4) == -13);
+}
+
 void filesystemTests(const char *firmware) {
     hardLinks(firmware);
     storageQuota(firmware);
     truncateFiles(firmware);
     closeRange(firmware);
+    accessChecks(firmware);
 }

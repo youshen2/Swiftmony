@@ -61,6 +61,9 @@ void Process::dispatch() {
         result = -14;
     } catch (const std::system_error &e) {
         switch (e.code().value()) {
+        case EBADF:
+            result = -9;
+            break;
         case ENOENT:
             result = -2;
             break;

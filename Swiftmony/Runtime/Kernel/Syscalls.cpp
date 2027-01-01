@@ -27,7 +27,12 @@ std::string Process::resolve(int base, u64 arg, bool follow, std::string *visibl
     if (path.front() != '/') {
         std::string prefix = directories->cwd;
         if (base != -100) {
-            auto &d = *table->files.at(base);
+            auto descriptor = table->get(base);
+            if (!descriptor)
+                throw std::system_error(EBADF, std::generic_category());
+            auto &d = *descriptor;
+            if (!S_ISDIR(d.file.mode))
+                throw std::system_error(ENOTDIR, std::generic_category());
             prefix = d.directory.empty() ? d.file.path : d.directory;
         }
         path = (prefix == "/" ? "" : prefix) + "/" + path;
@@ -401,9 +406,36 @@ s64 Process::filesCall() {
         directories->cwd = nr == 49 ? visible : handle->directory;
         return 0;
     }
-    if (nr == 56 || nr == 48 || nr == 439) {
+    if (nr == 48 || nr == 439) {
+        u32 mode = (u32)x[2], flags = nr == 439 ? (u32)x[3] : 0;
+        if ((mode & ~7u) || (flags & ~0x1300u))
+            return -22;
+        bool follow = !(flags & 0x100);
+        bool empty = (flags & 0x1000) && !get<char>(x[1]);
+        if (empty && fd != -100 && !handle)
+            return -9;
+        bool byFd = empty && fd != -100;
+        auto file = byFd ? handle->file : openFile(empty ? translate(directories->cwd, true)
+                                                         : resolve(fd, x[1], follow), follow);
+        if (!mode || S_ISLNK(file.mode))
+            return 0;
+        auto node = byFd ? handle->inode : scratch->inode(file.path);
+        u32 bits = node ? node->mode : file.mode;
+        if ((mode & 1) && S_ISREG(bits) && !(bits & 0111))
+            return -13;
+        if ((mode & 2) && !node && !file.path.starts_with("/proc/") && !file.path.starts_with("/sys/"))
+            return -30;
+        bool override = flags & 0x200 ? (capabilities[0] & 2) != 0 : !uid;
+        if (override)
+            return 0;
+        int owner = node ? (int)node->uid : 0, groupId = node ? (int)node->gid : 0;
+        bool member = gid == groupId || std::find(groups.begin(), groups.end(), groupId) != groups.end();
+        bits >>= uid == owner ? 6 : member ? 3 : 0;
+        return (bits & mode) == mode ? 0 : -13;
+    }
+    if (nr == 56) {
         auto path = resolve(fd, x[1], true, &visible);
-        if (nr == 56 && (x[2] & 64) && scratch->nodes.contains(Scratch::parent(path))) {
+        if ((x[2] & 64) && scratch->nodes.contains(Scratch::parent(path))) {
             int rc = createNode(path, S_IFREG | (x[3] & 07777));
             if (rc && (rc != -17 || (x[2] & 128)))
                 return rc;
@@ -413,7 +445,7 @@ s64 Process::filesCall() {
         auto f = openFile(path);
         // Search-only directories (notably appspawn's 0711 sandbox roots)
         // permit known paths, but opening them for enumeration requires read.
-        bool readDir = nr == 56 ? !(x[2] & 0x200000) : (x[2] & 4);
+        bool readDir = !(x[2] & 0x200000);
         if (S_ISDIR(f.mode) && readDir && !(capabilities[0] & 6)) {
             if (auto it = scratch->nodes.find(f.path); it != scratch->nodes.end()) {
                 auto &entry = *it->second;
@@ -424,8 +456,6 @@ s64 Process::filesCall() {
                     return -13;
             }
         }
-        if (nr != 56)
-            return 0;
         path = f.path;
         if (path == "/dev/swiftmony/keys" && ((x[2] & 3) || !(isKeyStore() || isUserAuth())))
             return -13;
