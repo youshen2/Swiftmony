@@ -292,6 +292,29 @@ static void eventWaits(const char *firmware) {
     assert((s64)p.cpu.x[0] == -9);
 }
 
+static void counterEdges(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr auto addr = Guest::buffer;
+    auto counter = Guest::call(p, 19);
+    auto set = Guest::call(p, 20);
+    u64 mask[] = {0x80000001, 9};
+    p.put(addr, mask, sizeof mask);
+    assert(Guest::call(p, 21, set, 1, counter, addr) == 0);
+    auto poll = [&] { return Guest::call(p, 22, set, addr + 32, 1, 0); };
+    u64 value = 1;
+    p.put(addr, &value, sizeof value);
+    assert(Guest::call(p, 64, counter, addr, 8) == 8 && poll() == 1 && poll() == 0);
+    // A drain followed by another write need not have an intervening poll.
+    assert(Guest::call(p, 63, counter, addr, 8) == 8);
+    assert(Guest::call(p, 64, counter, addr, 8) == 8 && poll() == 1);
+    assert(Guest::call(p, 64, counter, addr, 8) == 8 && poll() == 1);
+    value = ~u64(3);
+    p.put(addr, &value, sizeof value);
+    assert(Guest::call(p, 64, counter, addr, 8) == 8);
+    assert(p.ready(p.table->get(counter)) == 1);
+}
+
 static void binderWaits(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -467,6 +490,7 @@ int main(int argc, char **argv) {
     executableImages(argv[1]);
     chainedPages(argv[1]);
     eventWaits(argv[1]);
+    counterEdges(argv[1]);
     binderWaits(argv[1]);
     syscallFilters(argv[1]);
     scheduling(argv[1]);

@@ -23,6 +23,27 @@ struct Interval {
     Time interval, initial;
 };
 
+// A counter can be drained and refilled between two epoll_wait calls.
+// Nested polls inspect pending edges without consuming the inner event.
+u32 watchEvents(Watch &watch, const GuestHandle &file, u32 ready, bool consume) {
+    auto found = ready & (watch.events | Error | Hangup);
+    if (!(watch.events & 0x80000000))
+        return found;
+    watch.last &= found;
+    if (auto &source = file->events) {
+        if (source->readEdge > watch.observed)
+            watch.last &= ~In;
+        if (source->writeEdge > watch.observed)
+            watch.last &= ~Out;
+        if (consume)
+            watch.observed = source->revision;
+    }
+    auto pending = found & ~watch.last;
+    if (consume)
+        watch.last = found;
+    return pending;
+}
+
 // libinput hands its own epoll descriptor to the input service. Linux limits
 // nested poll sets and rejects a registration that would make a cycle.
 bool loopsBack(const GuestHandle &child, const GuestHandle &parent, int depth = 1) {
@@ -84,18 +105,13 @@ int Process::ready(const GuestHandle &h) {
         if (h->file.path == "signalfd")
             return ((pending | group->pending) & e.signalMask) ? In : 0;
         if (h->file.path == "eventfd")
-            return Out | (e.count ? In : 0);
+            return (e.count < ~0ull - 1 ? Out : 0) | (e.count ? In : 0);
         if (h->file.path == "epoll") {
             for (auto &[_, watch] : e.watches) {
                 if (!watch.events)
                     continue;
                 if (auto target = watch.handle.lock()) {
-                    auto events = ready(target) & (watch.events | Error | Hangup);
-                    if (watch.events & 0x80000000) {
-                        watch.last &= events;
-                        events &= ~watch.last;
-                    }
-                    if (events)
+                    if (watchEvents(watch, target, ready(target), false))
                         return In;
                 }
             }
@@ -204,7 +220,7 @@ s64 Process::eventCall() {
             e.wallTimer = (x[1] & 1) && Kernel::wallClock(e.clock);
             if (e.expiry && !(x[1] & 1))
                 e.expiry += now();
-            ++e.revision;
+            e.readEdge = ++e.revision;
         }
         return 0;
     }
@@ -220,7 +236,7 @@ s64 Process::eventCall() {
             if (increment >= ~0ull - e.count)
                 return (h->flags & 0x800) ? -11 : suspend(Wait::IO);
             e.count += increment;
-            ++e.revision;
+            e.readEdge = ++e.revision;
             return 8;
         }
         if (!(ready(h) & In))
@@ -230,6 +246,7 @@ s64 Process::eventCall() {
             auto time = e.wallTimer ? kernel->clock(0) : now();
             value = e.interval ? 1 + (time - e.expiry) / e.interval : 1;
             e.expiry = e.interval ? e.expiry + value * e.interval : 0;
+            e.readEdge = ++e.revision;
         } else if (h->file.path == "signalfd") {
             if (x[2] < 128)
                 return -22;
@@ -250,8 +267,8 @@ s64 Process::eventCall() {
         } else {
             value = e.semaphore ? 1 : e.count;
             e.count -= value;
+            e.writeEdge = ++e.revision;
         }
-        ++e.revision;
         put(x[1], &value, 8);
         return 8;
     }
@@ -293,9 +310,7 @@ s64 Process::eventCall() {
         ++it;
         if (!w.events)
             continue;
-        u32 found = ready(file) & (w.events | Error | Hangup);
-        u32 deliver = w.events & 0x80000000 ? found & ~w.last : found;
-        w.last = found;
+        u32 deliver = watchEvents(w, file, ready(file), true);
         if (!deliver)
             continue;
         EpollEvent event{deliver, 0, w.data};
