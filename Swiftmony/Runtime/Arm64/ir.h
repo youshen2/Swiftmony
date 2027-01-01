@@ -25,6 +25,7 @@
 #define A64_JIT_IR_H
 
 #include "jit_priv.h"
+#include "predecode.h"
 
 enum {
     VREG_SP   = 31,
@@ -431,7 +432,7 @@ typedef struct IRBlock {
 } IRBlock;
 
 /* Translate at most max_insns from this page, stopping at a branch or page end. */
-u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, u32 max_insns);
+u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache, u32 max_insns);
 
 /* Length (>= 1) of the fusable memory-op run starting at op i: consecutive
  * integer LD or ST ops off the same unclobbered base with constant offsets

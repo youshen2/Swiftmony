@@ -1718,7 +1718,7 @@ int jit_mem_run_len(const IRBlock *ir, int i) {
     return k;
 }
 
-u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, u32 max_insns) {
+u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache, u32 max_insns) {
     ir->n = 0;
     ir->ninsns = 0;
     u32 guest_n = 0;
@@ -1734,9 +1734,7 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, u32 max_insns) {
             ir_put(ir, IRO_JMP, 0, 0, 0, 0, 0, p + 4, 0);
             break;
         }
-        PDEnt ent;
-        pd_fill(&ent, insn);
-        int r = fe_insn(ir, &ent, p);
+        int r = fe_insn(ir, pd_lookup(cache, insn), p);
         guest_n++;
         p += 4;
         if (r == FE_END) break;

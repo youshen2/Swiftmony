@@ -783,15 +783,14 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
 #endif
     };
 #pragma GCC diagnostic pop
-    PDEnt *e;
+    const PDEnt *e;
     u32 insn;
 
 #define DISPATCH do { \
         c->cur_insn_pc = c->pc; \
         memcpy(&insn, page + (c->pc - fetchPageBase), 4); \
         c->pc += 4; \
-        e = &cache[(c->cur_insn_pc >> 2) & PD_MASK]; \
-        if (UNLIKELY(e->insn != insn)) pd_fill(e, insn); \
+        e = pd_lookup(cache, insn); \
         goto *pd_tab[e->op]; \
     } while (0)
 

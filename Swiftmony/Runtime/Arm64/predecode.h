@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Copyright 2026 Sylirre */
 /* Swiftmony: the kernel owns the cache shared by its cooperative guest threads. */
-/* Operand pre-decode: a per-PC, per-thread cache of the decoded form of an
+/* Operand pre-decode: cache the decoded form of an
  * instruction — a dense opcode id plus pre-extracted operand fields — that
  * lets the run loop skip exec_a64's classification tree and field extraction
  * for hot instruction forms. Entries are a pure function of the instruction
@@ -25,11 +25,9 @@
 
 #include "cpu.h"
 
-/* Direct-mapped by (pc>>2), 16 B entries. A single 2 MiB cache is shared
- * by all tasks on the kernel thread, including cold paths in system services. */
+/* All guest tasks share a single 2 MiB table of 16-byte entries. */
 #define PD_BITS 17
 #define PD_SIZE (1u << PD_BITS)
-#define PD_MASK (PD_SIZE - 1)
 
 typedef struct {
     u32 insn;      /* validation tag: live word must match; 0 only for UDF #0 */
@@ -147,5 +145,13 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
 /* Classify one instruction word into a PDEnt (dense op id + pre-extracted
  * operands; PD_GENERIC when unrecognized). Also the JIT frontend's decoder. */
 void pd_fill(PDEnt *e, u32 insn);
+
+/* Mix high opcode bits with low register bits. Identical words at different
+ * PCs share decoding, including branches whose offsets are still relative. */
+static inline const PDEnt *pd_lookup(PDEnt *cache, u32 insn) {
+    PDEnt *e = &cache[(insn * 0x9e3779b9u) >> (32 - PD_BITS)];
+    if (__builtin_expect(e->insn != insn, 0)) pd_fill(e, insn);
+    return e;
+}
 
 #endif /* A64_PREDECODE_H */

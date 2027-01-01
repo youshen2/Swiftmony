@@ -74,21 +74,24 @@ static void executableImages(const char *firmware) {
     constexpr u64 pc = 0x20000;
     // Different libraries reuse the same address across exec and unmap.
     for (u32 value : {17, 42}) {
-        u32 code[] = {0x52800009u | (value << 5), 0xd4000001u}; // mov w9, #value; svc #0
+        // The same ADR word must use each execution site's PC.
+        u32 code[] = {0x1000000au, 0x52800009u | (value << 5), 0xd4000001u};
         File::Bytes bytes(pageSize);
         memcpy(bytes.data(), code, sizeof code);
+        memcpy(bytes.data() + 16, code, sizeof code);
         auto image = std::make_shared<Storage>(std::move(bytes), true);
         p.vm->install(pc, {pc + pageSize, Read | Execute, false, image, 0, "/system/test"});
         auto &slot = p.vm->executable[(pc >> 12) % p.vm->executable.size()];
         assert(!slot.targets);
         for (int i = 0; i < 16; ++i) {
-            p.cpu.pc = pc;
+            auto entry = pc + (i % 2) * 16;
+            p.cpu.pc = entry;
             p.cpu.x[8] = 124; // sched_yield
             p.cpu.x[9] = 0;
             auto before = p.cpu.icount;
             p.runSlice();
-            assert(p.cpu.icount == before + 2);
-            assert(p.cpu.x[9] == value && p.cpu.pc == pc + sizeof code);
+            assert(p.cpu.icount == before + 3 && p.cpu.x[10] == entry);
+            assert(p.cpu.x[9] == value && p.cpu.pc == entry + sizeof code);
         }
         if (g.kernel.nativeBlocks.enabled())
             assert(slot.targets && slot.targets[0]);

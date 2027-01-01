@@ -211,7 +211,7 @@ struct NativeBlocks::Cache {
         next = segment ? begin : start;
     }
 
-    const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm) {
+    const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm, PDEnt *decoded) {
         u64 base = down(pc);
         u64 hash = (imagePage + (base >> 12) * 0x9e3779b97f4a7c15ULL) * 0xbf58476d1ce4e5b9ULL;
         auto &pair = pages[hash >> 53];
@@ -227,7 +227,7 @@ struct NativeBlocks::Cache {
                 return nullptr;
             if (memory + (segment + 1) * segmentSize - next < reserve)
                 advance();
-            jit_fe_block(code, pc, &ir, JIT_MAX_BLOCK_INSNS);
+            jit_fe_block(code, pc, &ir, decoded, JIT_MAX_BLOCK_INSNS);
             entry = emit(&ir, pc);
             if (!entry)
                 return nullptr;
@@ -260,7 +260,7 @@ NativeBlocks::NativeBlocks() {
 }
 
 u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u64 limit) {
-    if (const auto *entry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm)) {
+    if (const auto *entry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded)) {
         auto &env = cache->env;
         env.c = &cpu;
         env.dtlb = cpu.m->vm->fast.data();
