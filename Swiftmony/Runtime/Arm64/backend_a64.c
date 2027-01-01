@@ -8,7 +8,8 @@
  *   x16/x17                          emitter scratch (IP0/IP1)
  *   x24 = guest page base            survives calls and same-page branches
  *   x25 = limit, x26 = icount        scheduler state for the current chain
- *   x19-x23, x9-x15                  allocatable pool (guest values)
+ *   x19-x22                          guest x0-x3 across chained blocks
+ *   x23, x9-x15                      allocatable pool (guest values)
  *
  * Guest NZCV maps 1:1 onto host NZCV: S-ops emit native ADDS/SUBS/ANDS and
  * consumers use native B.cond/CSEL/CCMP. Because MRS reads NZCV without
@@ -26,8 +27,8 @@ enum { FL_MEM, FL_HOST };
 
 enum { REG_CODE = 5, REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8,
        REG_PAGE = 24, REG_LIMIT = 25, REG_COUNT = 26 };
-static const u8 pool[] = { 19, 20, 21, 22, 23,
-                           9, 10, 11, 12, 13, 14, 15 };
+enum { RESIDENT = 4 };
+static const u8 pool[] = { 23, 9, 10, 11, 12, 13, 14, 15 };
 #define POOL_N ((int)sizeof pool)
 #define HREG_N 32
 
@@ -273,12 +274,12 @@ static void vra_inval_all(BE *be);
 static void sync_all(BE *be) {
     /* At instruction boundaries only architectural registers are live.
      * Mid-instruction exits still spill temporaries in slow_store_dirty. */
-    for (int v = 0; v <= VREG_SP; v++)
+    for (int v = RESIDENT; v <= VREG_SP; v++)
         if (be->v2h[v] >= 0 && be->dirty[v]) { v_store(be, v); be->dirty[v] = 0; }
     vra_sync_all(be);
 }
 static void invalidate_all(BE *be) {
-    for (int v = 0; v < VREG_N; v++)
+    for (int v = RESIDENT; v < VREG_N; v++)
         if (be->v2h[v] >= 0) ra_unmap(be, v);
     vra_inval_all(be);
 }
@@ -287,7 +288,7 @@ static void invalidate_all(BE *be) {
  * path stores every dirty mapped vreg before its call (dirty bits kept: the
  * fast path never ran those stores) and reloads the caller-saved-mapped ones
  * after, so both paths converge on the same allocator state. The
- * callee-saved registers (x19-x23) stay resident. */
+ * thunk handles x0-x3 of the guest for every helper. */
 static int is_caller_saved(int h) { return h >= 9 && h <= 15; }
 
 /* V-register cache counterparts (defined after the q-load/store encoders). */
@@ -299,12 +300,12 @@ static int vra_use(BE *be, unsigned vn);
 static int vra_map(BE *be, unsigned vn);
 
 static void slow_store_dirty(BE *be) {
-    for (int v = 0; v < VREG_N; v++)
+    for (int v = RESIDENT; v < VREG_N; v++)
         if (be->v2h[v] >= 0 && be->dirty[v]) v_store(be, v);
     vra_slow_store_dirty(be);
 }
 static void slow_reload_clobbered(BE *be) {
-    for (int v = 0; v < VREG_N; v++)
+    for (int v = RESIDENT; v < VREG_N; v++)
         if (be->v2h[v] >= 0 && is_caller_saved(be->v2h[v]))
             v_load_into(be, v, be->v2h[v]);
     vra_slow_reload_all(be);                     /* v18-29: caller-saved */
@@ -375,6 +376,17 @@ static void set_flags_state(BE *be, const IRBlock *ir, int i) {
 }
 
 /* ---- exits ---- */
+
+/* Keep the argument registers live across both direct and indirect
+ * branches. Helpers may observe or change any of them, even on faults. */
+static void load_args(Emit *e) {
+    ei(e, enc_ldstp64(1, 0, 19, 20, 28, OFF_X(0)));
+    ei(e, enc_ldstp64(1, 0, 21, 22, 28, OFF_X(2)));
+}
+static void store_args(Emit *e) {
+    ei(e, enc_ldstp64(0, 0, 19, 20, 28, OFF_X(0)));
+    ei(e, enc_ldstp64(0, 0, 21, 22, 28, OFF_X(2)));
+}
 
 /* The guest page tables stay fixed for the duration of a chain. Reload
  * these caller-saved registers on entry and after any C helper. */
@@ -468,6 +480,7 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     ei(e, enc_mov(1, 27, 0));                     /* mov x27, x0            */
     ei(e, enc_ldr(3, 28, 0, (unsigned)offsetof(JitEnv, c)));
     load_tables(e);
+    load_args(e);
     ei(e, enc_ldr(3, REG_PAGE, 28, (unsigned)OFF_PC));
     ei(e, enc_andi64(REG_PAGE, REG_PAGE, 52, 51)); /* pc & ~4095 */
     ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
@@ -481,6 +494,7 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     env->epilogue_rx = e->rx;
     ei(e, enc_movz(0, 0, 0, 0));                  /* ordinary exit */
     env->svc_rx = e->rx;                         /* preserve the SVC word */
+    store_args(e);
     ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
     ei(e, enc_ldstp64(1, 0, 19, 20, 31, 16));
     ei(e, enc_ldstp64(1, 0, 21, 22, 31, 32));
@@ -492,9 +506,11 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     env->call_rx = e->rx;
     ei(e, enc_str(3, 30, 31, 96));
     ei(e, enc_str(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
+    store_args(e);
     ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
     ei(e, enc_blr(16));
     load_tables(e);
+    load_args(e);
     ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
     ei(e, enc_ldr(3, 30, 31, 96));
     ei(e, 0xD65F03C0u);                           /* ret to generated code */
@@ -514,6 +530,7 @@ static void alu3(BE *be, int w, u32 base, int d, int a, int b_) {
 
 /* Load a vreg's memory home into host reg h (scratch use around mem ops). */
 static void ld_home(BE *be, int h, int v) {
+    if (v < RESIDENT) { ei(be->e, enc_mov(1, h, be->v2h[v])); return; }
     if (v == VREG_ZERO) { ei(be->e, enc_movz(1, (unsigned)h, 0, 0)); return; }
     s32 off = v_home(v);
     if (off >= 0) ei(be->e, enc_ldr(3, (unsigned)h, 28, (unsigned)off));
@@ -833,8 +850,10 @@ static void emit_deferred_exit(BE *be, const DeferredExit *m) {
         for (int i = 0; i < m->count; ++i) {
             int dst = m->op[i].dst;
             if (dst == VREG_ZERO) continue;
-            int h = m->count == 1 ? 16 : be->v2h[dst];
-            if (!is_caller_saved(h)) v_load_into(be, dst, h);
+            if (m->count == 1)
+                ld_home(be, 16, dst);
+            else if (dst >= RESIDENT && !is_caller_saved(be->v2h[dst]))
+                v_load_into(be, dst, be->v2h[dst]);
         }
     }
     b_to(e, m->resume);
@@ -1906,7 +1925,8 @@ int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBl
     be.e = e;
     be.env = env;
     be.b = b;
-    for (int v = 0; v < VREG_N; v++) be.v2h[v] = -1;
+    for (int v = 0; v < RESIDENT; v++) be.v2h[v] = (s8)(19 + v);
+    for (int v = RESIDENT; v < VREG_N; v++) be.v2h[v] = -1;
     for (int h = 0; h < HREG_N; h++) be.h2v[h] = VREG_N;
     for (int v = 0; v < 32; v++) be.vv2h[v] = -1;
     for (int h = 0; h < 32; h++) be.vh2v[h] = 32;
