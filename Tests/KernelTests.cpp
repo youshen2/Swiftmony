@@ -57,10 +57,34 @@ static void scheduling(const char *firmware) {
     assert(Guest::call(p, 140, 1, 0, 7) == 0 && Guest::call(p, 141, 0, child) == 13);
 }
 
+static void threadQoS(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr u64 addr = Guest::buffer;
+    constexpr char path[] = "/proc/thread-self/sched_qos_ctrl";
+    p.put(addr, path, sizeof path);
+    auto fd = Guest::call(p, 56, -100, addr, 2);
+    assert(fd >= 0);
+    int thread = (int)Guest::call(p, 220, 0x10900); // CLONE_THREAD | CLONE_SIGHAND | CLONE_VM
+    assert(Guest::call(p, 140, 0, thread, 4) == 0);
+    auto qos = [&](int op, int level = 0) {
+        int request[] = {thread, op, level, -1};
+        p.put(addr, request, sizeof request);
+        return Guest::call(p, 29, fd, 0xc010cc01, addr);
+    };
+    assert(qos(3) == -3);
+    assert(qos(1, 5) == 0 && Guest::call(p, 141, 0, thread) == 28);
+    assert(qos(3) == 0 && p.get<int>(addr + 12) == 5);
+    assert(qos(1, 7) == -22);
+    assert(qos(1, 0) == 0 && Guest::call(p, 141, 0, thread) == 10);
+    assert(qos(2) == 0 && Guest::call(p, 141, 0, thread) == 16 && p.nice == 0);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2)
         return 2;
     resources(argv[1]);
     scheduling(argv[1]);
+    threadQoS(argv[1]);
     std::cout << "Guest kernel tests passed\n";
 }

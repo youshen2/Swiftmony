@@ -129,3 +129,48 @@ s64 Process::schedulingCall() {
         kernel->tasks.at(t.piOwner)->inheritPriority();
     return 0;
 }
+
+// HarmonyOS resourceschedule_qos_manager uses /proc/thread-self/sched_qos_ctrl.
+// Follow Droidmony's runtime/dev.cc level ordering on the guest scheduler.
+s64 Process::qosCall(u32 command, u64 address) {
+    if (((command >> 8) & 255) != 0xcc)
+        return -25;
+    if ((command & 255) == 2)
+        return 0;
+    struct Request {
+        int tid, action, level, result;
+    };
+    if ((command & 255) != 1 || ((command >> 16) & 0x3fff) < sizeof(Request))
+        return -22;
+    auto r = get<Request>(address);
+    auto it = kernel->tasks.find(r.tid > 0 ? r.tid : tid);
+    if (it == kernel->tasks.end() || it->second->exited)
+        return -3;
+    auto &t = *it->second;
+    if (t.pid != pid && uid != t.uid && !(capabilities[0] & (1u << 23)))
+        return -1;
+    if (r.action == 3) {
+        if (t.qosLevel < 0)
+            return -3;
+        put(address + offsetof(Request, result), &t.qosLevel, sizeof t.qosLevel);
+        return 0;
+    }
+    if (r.action == 1) {
+        static constexpr int levels[] = {10, 5, 0, -3, -6, -8, 0};
+        if ((unsigned)r.level >= std::size(levels))
+            return -22;
+        if (t.qosLevel < 0)
+            t.beforeQoS = t.nice;
+        t.qosLevel = r.level;
+        t.nice = levels[r.level];
+    } else if (r.action == 2) {
+        if (t.qosLevel < 0)
+            return 0;
+        t.qosLevel = -1;
+        t.nice = t.beforeQoS;
+    } else
+        return -22;
+    if (t.piOwner)
+        kernel->tasks.at(t.piOwner)->inheritPriority();
+    return 0;
+}

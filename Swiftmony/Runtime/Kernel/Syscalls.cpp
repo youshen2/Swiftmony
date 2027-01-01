@@ -503,6 +503,8 @@ s64 Process::filesCall() {
     if (d.input && (nr == 63 || (nr == 29 && ((x[1] >> 8) & 255) == 'E')))
         return inputCall(d);
     if (nr == 29) {
+        if (d.file.path.starts_with("/proc/") && d.file.path.ends_with("/sched_qos_ctrl"))
+            return qosCall((u32)x[1], x[2]);
         // FS_IOC_FSGETXATTR / FS_IOC_FSSETXATTR. The storage daemon tags
         // a data directory and its future children with a project number.
         if ((u32)x[1] == 0x801c581f || (u32)x[1] == 0x401c5820) {

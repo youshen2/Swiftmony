@@ -43,6 +43,7 @@ s64 Process::cloneTask() {
     if ((flags & 0x100) && !(flags & 0x4000))
         child->signalStack = {};
     child->robustList = 0;
+    child->qosLevel = -1;
     if (resetPolicy) {
         if (priority)
             child->policy = child->priority = 0;

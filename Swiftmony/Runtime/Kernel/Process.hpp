@@ -45,6 +45,8 @@ struct Process : Machine {
     int policy = 0, priority = 0;
     bool resetPolicy = false;
     s64 schedulingCall();
+    int qosLevel = -1, beforeQoS = 0;
+    s64 qosCall(u32 command, u64 address);
     int addFile(GuestHandle file, int flags = 0, int first = 0);
     u64 peakRSS() const { return std::max<u64>(group->maxRSS, vm->modified.size() * 4); }
     s64 resourceCall();

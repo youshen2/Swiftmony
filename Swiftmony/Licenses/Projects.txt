@@ -14,7 +14,8 @@ audio output adapter is adapted from drivers/audio/audio.cc and uses the
 OpenHarmony Audio VDI headers (Apache-2.0, Huawei Device Co., Ltd., 2023)
 from the same source archive. Swiftmony handles PCM output with AudioQueue.
 The setup-guide OOBE and activation-lock overrides follow Main.java and
-tools/stage.sh.
+tools/stage.sh. The virtual scheduler uses the HarmonyOS QoS level mapping
+from runtime/dev.cc.
 
 arm64emu-user by Sylirre, Copyright 2026 Sylirre
 https://github.com/sylirre/arm64emu-user/tree/90fe88ca71794d29eecddc4b8925d68b79a2c342

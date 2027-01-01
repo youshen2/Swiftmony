@@ -171,6 +171,8 @@ File Process::procFile(const std::string &path, bool follow) {
         // context. A trailing newline is part of the range to context_new.
         return text(value->empty() ? "" : *value + '\0', S_IFREG | 0666);
     }
+    if (name == "sched_qos_ctrl")
+        return text("", S_IFREG | 0666);
     if (name == "comm")
         return text(t->threadName + "\n", S_IFREG | 0644);
     if (name == "oom_score_adj")
@@ -310,7 +312,7 @@ std::vector<File> Process::listProc(const std::string &path) {
             add(std::to_string(fd));
     } else if (entry.empty()) {
         for (auto name : {"task", "fd", "attr", "ns", "exe", "root", "cwd", "cmdline", "stat", "status",
-                          "maps", "comm", "oom_score_adj", "environ", "net", "limits"})
+                          "maps", "comm", "oom_score_adj", "environ", "net", "limits", "sched_qos_ctrl"})
             add(name);
     } else if (entry == "net") {
         add("dev");
