@@ -1,5 +1,6 @@
 #ifndef SWIFTMONY_BRIDGE_H
 #define SWIFTMONY_BRIDGE_H
+#include <CoreGraphics/CGDataProvider.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -21,7 +22,7 @@ typedef struct {
     bool appSpawn, framework, bundles, bundleManager, account, windowManager, lockScreen, launcher,
         hasContent;
 } SMState;
-typedef void (^SMFrame)(const uint8_t *rgba, uint32_t width, uint32_t height);
+typedef void (^SMFrame)(CGDataProviderRef pixels, uint32_t width, uint32_t height);
 
 SMDevice *sm_device_create(void);
 void sm_device_destroy(SMDevice *device);

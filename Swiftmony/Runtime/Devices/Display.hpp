@@ -17,7 +17,8 @@ struct SMDevice {
     SMState state{};
     bool network = false;
     bool audio = false;
-    File::Bytes front, back;
+    using Buffer = std::shared_ptr<File::Bytes>;
+    Buffer front, staging;
     struct Input {
         enum Kind { Touch, Key, Connection, Motion, Scroll } kind;
         uint16_t code;

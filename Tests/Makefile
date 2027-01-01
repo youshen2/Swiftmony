@@ -4,7 +4,7 @@ out := build/tests
 sources := $(wildcard $(runtime)/Arm64/*.c $(runtime)/*/*.cpp $(runtime)/*/*.mm Tests/*.cpp)
 objects := $(addprefix $(out)/,$(addsuffix .o,$(sources)))
 common := -I$(runtime) -fblocks -O2 -Wall -MMD -MP
-frameworks := AudioToolbox OpenGL Foundation Security CoreVideo VideoToolbox CoreMedia
+frameworks := AudioToolbox CoreGraphics OpenGL Foundation Security CoreVideo VideoToolbox CoreMedia
 
 .PHONY: test
 test: $(out)/kernel-tests

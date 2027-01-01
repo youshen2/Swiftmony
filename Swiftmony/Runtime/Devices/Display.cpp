@@ -8,10 +8,28 @@ SMDevice *sm_device_create() { return new SMDevice(); }
 void sm_device_destroy(SMDevice *device) { delete device; }
 void sm_device_network(SMDevice *device, bool enabled) { device->network = enabled; }
 SMState sm_device_read(SMDevice *device, uint64_t previous, SMFrame frame) {
-    std::lock_guard guard(device->lock);
-    if (device->state.frames != previous && !device->front.empty())
-        frame(device->front.data(), SMDevice::mode.width, SMDevice::mode.height);
-    return device->state;
+    SMState state;
+    SMDevice::Buffer pixels;
+    {
+        std::lock_guard guard(device->lock);
+        state = device->state;
+        if (state.frames != previous)
+            pixels = device->front;
+    }
+    if (pixels) {
+        // Core Graphics can retain the image across subsequent presentations.
+        // Hold the backing bytes for exactly the provider's lifetime.
+        auto owner = std::make_unique<SMDevice::Buffer>(pixels);
+        auto provider = CGDataProviderCreateWithData(
+            owner.get(), pixels->data(), pixels->size(),
+            [](void *info, const void *, size_t) { delete static_cast<SMDevice::Buffer *>(info); });
+        if (provider) {
+            owner.release();
+            frame(provider, SMDevice::mode.width, SMDevice::mode.height);
+            CGDataProviderRelease(provider);
+        }
+    }
+    return state;
 }
 void sm_device_touch(SMDevice *device, float x, float y, bool down) {
     sm_device_contact(device, 0, x, y, down);
@@ -126,9 +144,16 @@ bool SMDevice::present(Process &p, const panel::Frame &frame) {
     constexpr int w = mode.width, h = mode.height;
     if (frame.count == 0 || frame.count > 64)
         return false;
-    back.assign(w * h * 4, 0);
-    for (size_t i = 3; i < back.size(); i += 4)
-        back[i] = 255;
+    if (staging.use_count() != 1)
+        staging = std::make_shared<File::Bytes>(w * h * 4);
+    auto &back = *staging;
+    bool initialized = false;
+    auto clear = [&] {
+        std::fill(back.begin(), back.end(), 0);
+        for (size_t i = 3; i < back.size(); i += 4)
+            back[i] = 255;
+        initialized = true;
+    };
     for (u32 i = 0; i < frame.count; ++i) {
         auto &layer = frame.layers[i];
         auto [fd, width, stride, height, size, format] = layer.image;
@@ -155,9 +180,12 @@ bool SMDevice::present(Process &p, const panel::Frame &frame) {
                         memcpy(dest + 4 * x, &rgba, 4);
                     }
                 }
+                initialized = true;
                 continue;
             }
         }
+        if (!initialized)
+            clear();
         int right = bound(s64(dst.x) + dst.width, w), bottom = bound(s64(dst.y) + dst.height, h);
         auto sample = [](s64 n, int size, int limit) { return n * size / limit; };
         for (int y = bound(dst.y, h); y < bottom; ++y) {
@@ -193,6 +221,8 @@ bool SMDevice::present(Process &p, const panel::Frame &frame) {
             }
         }
     }
+    if (!initialized)
+        clear();
     bool first, visible = false;
     if (!state.hasContent) {
         for (size_t i = 0; i < back.size(); i += 4) {
@@ -204,7 +234,7 @@ bool SMDevice::present(Process &p, const panel::Frame &frame) {
     }
     {
         std::lock_guard guard(lock);
-        front.swap(back);
+        front.swap(staging);
         first = state.frames++ == 0;
         if (visible)
             state.hasContent = true;

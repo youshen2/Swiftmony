@@ -27,9 +27,10 @@ void displayTests(const char *firmware) {
     layer.solidColor = 0xff563412;
     assert(screen.present(g.p, frame) && state.hasContent);
     __block int reads = 0;
-    SMFrame receive = ^(uint8_t const *rgba, uint32_t width, uint32_t height) {
+    __block CGDataProviderRef saved = nullptr;
+    SMFrame receive = ^(CGDataProviderRef pixels, uint32_t width, uint32_t height) {
         assert(width == SMDevice::mode.width && height == SMDevice::mode.height);
-        assert(rgba[0] == 0x12 && rgba[1] == 0x34 && rgba[2] == 0x56 && rgba[3] == 255);
+        saved = CGDataProviderRetain(pixels);
         ++reads;
     };
     auto current = sm_device_read(&screen, 1, receive);
@@ -37,4 +38,16 @@ void displayTests(const char *firmware) {
     assert(!screen.present(g.p, frame));
     auto unchanged = sm_device_read(&screen, current.frames, receive);
     assert(unchanged.frames == 2 && reads == 1);
+
+    // Keep the image alive through two swaps. Neither buffer may overwrite it.
+    layer.image.fd = -1;
+    layer.solidColor = 0;
+    assert(screen.present(g.p, frame));
+    layer.destination.width = 0;
+    assert(screen.present(g.p, frame) && screen.front->at(0) == 0);
+    auto snapshot = CGDataProviderCopyData(saved);
+    auto rgba = CFDataGetBytePtr(snapshot);
+    assert(rgba[0] == 0x12 && rgba[1] == 0x34 && rgba[2] == 0x56 && rgba[3] == 255);
+    CFRelease(snapshot);
+    CGDataProviderRelease(saved);
 }

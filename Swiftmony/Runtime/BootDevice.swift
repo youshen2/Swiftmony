@@ -136,10 +136,8 @@ nonisolated final class BootDevice: @unchecked Sendable {
 
     func read(after previous: UInt64) -> (SMState, CGImage?) {
         var frame: CGImage?
-        let status = sm_device_read(device, previous) { pixels, width, height in
-            guard let pixels else { return }
-            let bytes = Data(bytes: pixels, count: Int(width * height * 4))
-            guard let provider = CGDataProvider(data: bytes as CFData) else { return }
+        let status = sm_device_read(device, previous) { provider, width, height in
+            guard let provider else { return }
             frame = CGImage(width: Int(width), height: Int(height), bitsPerComponent: 8, bitsPerPixel: 32,
                             bytesPerRow: Int(width) * 4, space: CGColorSpaceCreateDeviceRGB(),
                             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
