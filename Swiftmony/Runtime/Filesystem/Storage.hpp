@@ -22,7 +22,11 @@ class PageData {
     uint8_t *mapping = nullptr;
     size_t capacity = 0;
     bool disk;
-    mutable std::function<void()> writer;
+    struct Writer {
+        std::function<void()> commit;
+        std::function<bool()> ready;
+    };
+    mutable std::unique_ptr<Writer> writer;
     void release();
     void fill(size_t offset, size_t count) const;
 
@@ -32,13 +36,14 @@ class PageData {
     ~PageData() { release(); }
     // Producers and consumers share the guest execution thread. Drain
     // before exposing a pointer or moving the allocation.
+    bool writeReady() const { return !writer || !writer->ready || writer->ready(); }
     void finishWrite() const {
         if (writer)
-            std::exchange(writer, {})();
+            std::exchange(writer, nullptr)->commit();
     }
-    void deferWrite(std::function<void()> write) {
+    void deferWrite(std::function<void()> write, std::function<bool()> ready = {}) {
         finishWrite();
-        writer = std::move(write);
+        writer = std::make_unique<Writer>(std::move(write), std::move(ready));
     }
     const uint8_t *data(size_t offset = 0, size_t count = SIZE_MAX) const {
         finishWrite();

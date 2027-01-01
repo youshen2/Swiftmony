@@ -130,10 +130,14 @@ struct Context {
     EGLContext native = EGL_NO_CONTEXT;
     GLuint pack = 0;
     size_t packSize = 0;
+    GLsync fence = nullptr;
     std::weak_ptr<Storage> pendingFrame;
     void finishFrame() {
         if (auto storage = pendingFrame.lock())
             storage->bytes.finishWrite();
+        // The guest may have closed an unread buffer.
+        if (fence && activate())
+            glDeleteSync(std::exchange(fence, nullptr));
     }
     bool readPack(u8 *dest, Image image, int w, int h);
     bool create(Context *shared) {
@@ -341,12 +345,17 @@ bool Context::swap(Process &p, u64 surface, Image image) {
     // Let the guest queue its buffer while Metal finishes rendering. Mapped
     // aliases may already hold a direct pointer, so always copy those now.
     if (target->file.path == "memfd:display" && storage.mappings.empty()) {
+        fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         glFlush();
         pendingFrame = target->bytes;
         storage.bytes.deferWrite([this, dest, image, w, h] {
             pendingFrame.reset();
             if (!readPack(dest, image, w, h))
                 reject();
+        }, [this] {
+            // A context change or failed fence falls back to the blocking map.
+            return !fence || eglGetCurrentContext() != native ||
+                   glClientWaitSync(fence, 0, 0) != GL_TIMEOUT_EXPIRED;
         });
     } else if (!readPack(dest, image, w, h))
         return false;

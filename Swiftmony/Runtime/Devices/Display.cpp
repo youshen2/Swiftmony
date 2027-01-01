@@ -274,8 +274,19 @@ s64 Process::displayCall(Descriptor &d, u32 request, u64 address) {
             screen.state.display = true;
             return 0;
         }
-        if (request == Present)
-            return screen.present(*this, get<Frame>(address)) ? 0 : -22;
+        if (request == Present) {
+            auto frame = get<Frame>(address);
+            // Yield only the compositor while the GPU fills the scanout
+            // buffer. No pixels or frame counters change until it is ready.
+            if (frame.count == 1) {
+                auto file = table->get(frame.layers[0].image.fd);
+                if (file && file->bytes && !file->bytes->bytes.writeReady()) {
+                    wallDeadline = kernel->clock(0) + 200000;
+                    return suspend(Wait::IO);
+                }
+            }
+            return screen.present(*this, frame) ? 0 : -22;
+        }
         if (request == SetPower) {
             screen.power = get<u32>(address);
             return 0;

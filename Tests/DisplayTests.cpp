@@ -58,15 +58,24 @@ void displayTests(const char *firmware) {
     u8 sample[] = {255, 75, 16, 128};
     auto dest = pixels->bytes.data() + stride;
     int copies = 0;
+    bool ready = false;
     pixels->bytes.deferWrite([&] {
         memcpy(dest, sample, sizeof sample);
         ++copies;
-    });
+    }, [&] { return ready; });
     auto file = std::make_shared<Descriptor>(File{"/tmp/frame", S_IFREG | 0600, stride * h, {}}, 0, pixels);
     layer.image = {g.p.addFile(file), w, stride, h, stride * h, 12};
     layer.destination = layer.source = {0, 0, w, h};
     layer.blend = 2;
-    assert(!copies && screen.present(g.p, frame) && copies == 1);
+    auto display = g.p.addFile(std::make_shared<Descriptor>(File{"/dev/swiftmony/display", S_IFCHR, 0, {}}));
+    g.p.map(Guest::buffer, sizeof frame, Read | Write);
+    g.p.put(Guest::buffer, &frame, sizeof frame);
+    auto previous = state.frames;
+    Guest::call(g.p, 29, display, panel::Present, Guest::buffer);
+    assert(g.p.wait == Process::Wait::IO && g.p.wallDeadline && !copies && state.frames == previous);
+    ready = true;
+    g.p.dispatch();
+    assert(g.p.wait == Process::Wait::None && !g.p.cpu.x[0] && copies == 1 && state.frames == previous + 1);
     auto row = screen.front->data() + w * 4;
     assert(row[0] == 128 && row[1] == 38 && row[2] == 8 && row[3] == 255);
     frame.count = 2;
