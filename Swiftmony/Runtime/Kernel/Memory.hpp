@@ -54,13 +54,24 @@ struct AddressSpace {
         bool writable;
         u64 imagePage = 0;
     };
-    std::array<Translation, A64_DTLB_ENTRIES> cache{};
+    std::array<Translation, A64_DTLB_ENTRIES> cache{}, alternate{};
     std::array<FastPage, A64_DTLB_ENTRIES> fast{};
     std::array<CodePage, A64_DTLB_ENTRIES> executable{};
     void flush() {
         cache.fill({});
+        alternate.fill({});
         fast.fill({});
         executable.fill({});
+    }
+    void invalidate(u64 at, u64 end) {
+        if (end - at >= cache.size() * pageSize)
+            return flush();
+        for (; at < end; at += pageSize) {
+            auto index = (at >> 12) % cache.size();
+            cache[index] = alternate[index] = {};
+            fast[index] = {};
+            executable[index] = {};
+        }
     }
     std::shared_ptr<AddressSpace> fork() {
         flush();

@@ -123,7 +123,7 @@ void AddressSpace::split(u64 at) {
 }
 
 void AddressSpace::unmap(u64 at, u64 end) {
-    flush();
+    invalidate(at, end);
     split(at);
     split(end);
     regions.erase(regions.lower_bound(at), regions.lower_bound(end));
@@ -136,7 +136,7 @@ void AddressSpace::install(u64 at, Region region) {
 }
 
 bool AddressSpace::protect(u64 at, u64 end, int protection) {
-    flush();
+    invalidate(at, end);
     split(at);
     split(end);
     for (auto it = regions.lower_bound(at); at < end; ++it) {
@@ -152,6 +152,18 @@ bool AddressSpace::protect(u64 at, u64 end, int protection) {
 }
 
 u8 *AddressSpace::translate(u64 base, int prot, Translation &slot) {
+    // Keep the JIT's direct-mapped fast path. On a conflict the most recently
+    // displaced translation can be used without walking both region maps.
+    if (slot.base != base) {
+        auto &other = alternate[(base >> 12) % alternate.size()];
+        if (base && other.base == base && (other.protection & prot) == prot) {
+            std::swap(slot, other);
+            if (slot.file)
+                return slot.offset < slot.file->length ? slot.file->bytes.data() + slot.offset : nullptr;
+            return slot.page;
+        }
+        other = slot;
+    }
     auto it = regions.upper_bound(base);
     if (it == regions.begin())
         return nullptr;

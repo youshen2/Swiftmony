@@ -126,7 +126,7 @@ s64 Process::memoryCall() {
         return 0; // Shared file mappings are coherent without a writeback pass.
     case 233:
         if (x[2] == 4) {
-            space.flush();
+            space.invalidate(address, end);
             space.modified.erase(space.modified.lower_bound(address), space.modified.lower_bound(end));
         }
         return 0;

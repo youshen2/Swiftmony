@@ -51,6 +51,22 @@ static void sharedPages(const char *firmware) {
     assert(g.kernel.freeKiB() == available);
 }
 
+static void translations(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr u64 a = Guest::buffer, b = a + A64_DTLB_ENTRIES * pageSize;
+    p.map(b, pageSize, Read | Write);
+    g.text("first");
+    p.put(b, "second", 7);
+    assert(p.stringAt(a) == "first" && p.stringAt(b) == "second");
+    assert(Guest::call(p, 226, a, pageSize, Read) == 0);
+    assert(!p.pointer(a, Write) && p.stringAt(a) == "first");
+    assert(Guest::call(p, 233, b, pageSize, 4) == 0);
+    assert(p.get<int>(b) == 0 && p.stringAt(a) == "first");
+    assert(Guest::call(p, 215, a, pageSize) == 0);
+    assert(!p.pointer(a, Read) && p.pointer(b, Write));
+}
+
 static void scheduling(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -140,6 +156,7 @@ int main(int argc, char **argv) {
         return 2;
     resources(argv[1]);
     sharedPages(argv[1]);
+    translations(argv[1]);
     scheduling(argv[1]);
     threadQoS(argv[1]);
     keyringIds(argv[1]);
