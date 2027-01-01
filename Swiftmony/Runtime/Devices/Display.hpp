@@ -45,5 +45,5 @@ struct SMDevice {
     int wheelX = 0, wheelY = 0;
     bool present(Process &p, const panel::Frame &frame);
     void bootEvent(const std::string &line);
-    void update(const Kernel &kernel);
+    void update(const Kernel &kernel, unsigned groups);
 };

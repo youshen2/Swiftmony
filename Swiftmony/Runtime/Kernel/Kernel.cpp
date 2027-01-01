@@ -191,14 +191,25 @@ void Kernel::run(std::unique_ptr<Process> root) {
     auto output = root->output;
     tasks[1] = std::move(root);
     std::vector<Process *> round;
+    unsigned groups = 0;
     int code = 0;
     u64 nextStats = 0;
     u64 lastTick = clock_gettime_nsec_np(CLOCK_MONOTONIC), lastElapsed = elapsed, credit = 0;
     while (!tasks.empty()) {
         if (device->inputReady)
             deliverInput();
+        // New threads join the next round. Reaping is the only operation
+        // that removes tasks, and happens after the whole round completes.
+        if (round.size() != tasks.size()) {
+            round.clear();
+            groups = 0;
+            for (auto &[id, task] : tasks) {
+                round.push_back(task.get());
+                groups += id == task->pid;
+            }
+        }
         if (instructions >= nextStats) {
-            device->update(*this);
+            device->update(*this, groups);
             if (data && !data->installed && device->state.account)
                 data->save(*tasks.begin()->second);
             nextStats = instructions + 4000000;
@@ -213,13 +224,6 @@ void Kernel::run(std::unique_ptr<Process> root) {
         bool active = false, haveExit = false;
         u64 next = now() + 10000000;
         u64 wall = clock(0), nextWall = UINT64_MAX;
-        // New threads join the next round. Reaping is the only operation
-        // that removes tasks, and happens after the whole round completes.
-        if (round.size() != tasks.size()) {
-            round.clear();
-            for (auto &[_, task] : tasks)
-                round.push_back(task.get());
-        }
         for (auto *ptr : round) {
             auto &p = *ptr;
             int tid = p.tid;

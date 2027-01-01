@@ -74,15 +74,13 @@ void SMDevice::enqueue(Input item) {
     inputChanged.notify_one();
 }
 
-void SMDevice::update(const Kernel &kernel) {
-    auto groups = std::count_if(kernel.tasks.begin(), kernel.tasks.end(),
-                                [](auto &e) { return e.first == e.second->pid; });
+void SMDevice::update(const Kernel &kernel, unsigned groups) {
     auto usedKiB = Kernel::memoryKiB - kernel.freeKiB();
     std::lock_guard guard(lock);
     state.usedKiB = (u32)usedKiB;
     state.instructions = kernel.instructions;
     state.transactions = kernel.transactions;
-    state.processes = (u32)groups;
+    state.processes = groups;
     state.threads = (u32)kernel.tasks.size();
     state.packagesOpened = (u32)kernel.packagesOpened.size();
     state.verifiedFiles = kernel.verifiedFiles;
