@@ -168,17 +168,17 @@ enum {
     VC_ADDSUB,              /* 3-same opc 0x10: ADD/SUB, all sizes */
     VC_CM3,                 /* 3-same compares: CMEQ(U1 0x11) CMTST(U0 0x11)
                              * CMGT/CMHI(0x06) CMGE/CMHS(0x07) */
-    VC_SHIFTI,              /* shift-imm: SHL(0x0a U0) SSHR/USHR(0x00)
-                             * SSRA/USRA(0x02) SHRN(0x10 U0)
-                             * USHLL/SSHLL(0x14) */
+    VC_SHIFTI,              /* SHL, S/U[R]SHR, S/U[R]SRA, [R]SHRN, S/USHLL */
     VC_MINMAX,              /* 3-same 0x0c/0x0d: SMAX/UMAX/SMIN/UMIN b/h/s */
-    VC_MUL3,                /* 3-same 0x13 U0: MUL b/h/s */
+    VC_MUL3,                /* 3-same MUL, MLA, MLS b/h/s */
     VC_PAIRI,               /* 3-same pairwise: ADDP(0x17 U0) S/UMAXP(0x14)
                              * S/UMINP(0x15) */
     VC_2MISC,               /* two-reg misc: CM*-#0, ABS/NEG, NOT, RBIT.v,
                              * CNT, CLZ/CLS, XTN(2), REV*, SHLL, S/UADDLP */
     VC_ACROSS,              /* across lanes: ADDV, S/UADDLV, S/UMAXV, S/UMINV */
-    VC_EXT,                 /* EXT: extract bytes from a pair of vectors */
+    VC_PERM,                /* EXT, ZIP, UZP and TRN */
+    VC_DIFF,                /* three-register widening and high-half operations */
+    VC_SATN,                /* SQXTN, UQXTN and SQXTUN update FPSR.QC */
     VC_VF3S,                /* vector FP 3-same arith: FADD/FSUB/FMUL/FDIV/
                              * FABD/FADDP, and FMLA/FMLS where the backend can
                              * fuse (a64 native; x86 FMA3, else declined).

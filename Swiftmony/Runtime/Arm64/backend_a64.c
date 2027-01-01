@@ -858,7 +858,8 @@ int be_vop_ok(unsigned vclass, u32 insn) {
     switch (vclass) {
         case VC_BITW: case VC_ADDSUB: case VC_CM3: case VC_SHIFTI:
         case VC_MINMAX: case VC_MUL3: case VC_PAIRI: case VC_2MISC:
-        case VC_ACROSS: case VC_EXT: case VC_VF3S: case VC_VFCM:
+        case VC_ACROSS: case VC_PERM: case VC_DIFF: case VC_SATN:
+        case VC_VF3S: case VC_VFCM:
         case VC_MOVI: case VC_COPY: case VC_F1: case VC_F3:
         case VC_FMOVG:
         case VC_CVTIF: case VC_CVTFI: case VC_FCVT:
@@ -1593,20 +1594,26 @@ static void emit_vop(BE *be, const IROp *o) {
                           vclass == VC_CM3 || vclass == VC_MINMAX ||
                           vclass == VC_MUL3 || vclass == VC_PAIRI ||
                           vclass == VC_VFCM || vclass == VC_VHCM ||
-                          vclass == VC_S3S || vclass == VC_EXT ||
+                          vclass == VC_S3S || vclass == VC_PERM || vclass == VC_DIFF ||
                           vclass == VC_FCSEL || vclass == VC_FCCMP ||
                           (vclass == VC_FCMP && !((insn >> 3) & 1)));
-            int reads_rd = (vclass == VC_BITW && ((insn >> 29) & 1) &&
+            unsigned opc = (insn >> 12) & 15;
+            int high = (insn >> 30) & 1;
+            int reads_rd = (vclass == VC_MUL3 && opc3 == 0x12)
+                        || (vclass == VC_DIFF && (opc == 5 || opc == 8 || opc == 10 ||
+                                                (high && (opc == 4 || opc == 6))))
+                        || (vclass == VC_SATN && high)
+                        || (vclass == VC_2MISC && ((insn >> 12) & 31) == 6)
+                        || (vclass == VC_BITW && ((insn >> 29) & 1) &&
                             ((insn >> 22) & 3) != 0)     /* BSL/BIT/BIF */
                         || (vclass == VC_COPY && ((insn >> 29) & 1))   /* INS(elem) */
                         || (vclass == VC_COPY && ((insn >> 11) & 0xf) == 3
                             && !((insn >> 29) & 1))      /* INS(general) */
                         || (vclass == VC_2MISC && ((insn >> 12) & 0x1f) == 0x12
                             && ((insn >> 30) & 1))       /* XTN2 keeps low */
-                        || (vclass == VC_SHIFTI && opc3 == 0x10
-                            && ((insn >> 30) & 1))       /* SHRN2 keeps low */
+                        || (vclass == VC_SHIFTI && high && (opc3 == 0x10 || opc3 == 0x11))
                         || ((vclass == VC_SHIFTI || vclass == VC_SSHIFTI)
-                            && opc3 == 0x02);            /* S/USRA accumulate */
+                            && (opc3 == 2 || opc3 == 6)); /* S/U[R]SRA */
             int gpr_src = (vclass == VC_CVTIF) ||
                           (vclass == VC_COPY &&
                            !((insn >> 29) & 1) &&
@@ -1662,7 +1669,19 @@ static void emit_vop(BE *be, const IROp *o) {
                 be->fl = FL_MEM;
                 break;
             }
-            ei(e, w);
+            if (vclass == VC_SATN) {
+                /* Accumulate only this narrowing's QC bit in the guest. */
+                ei(e, 0xd53b4423u);              /* mrs x3, fpsr */
+                ei(e, 0xd51b443fu);              /* msr fpsr, xzr */
+                ei(e, w);
+                ei(e, 0xd53b4430u);              /* mrs x16, fpsr */
+                ei(e, 0xd51b4423u);              /* msr fpsr, x3 */
+                ei(e, enc_ldr(2, 17, 28, offsetof(CPU, fpsr)));
+                ei(e, enc_orr(0, 17, 17, 16));
+                ei(e, enc_str(2, 17, 28, offsetof(CPU, fpsr)));
+            } else {
+                ei(e, w);
+            }
             vop_dst(be, 2, rd);
             break;
         }

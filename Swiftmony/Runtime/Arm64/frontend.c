@@ -264,7 +264,7 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
             vclass = VC_CM3;                     /* +CMTST (U=0 0x11) */
         else if ((opc == 0x0c || opc == 0x0d) && size3 != 3)
             vclass = VC_MINMAX;
-        else if (opc == 0x13 && !U && size3 != 3)
+        else if ((opc == 0x12 || (opc == 0x13 && !U)) && size3 != 3)
             vclass = VC_MUL3;
         else if ((opc == 0x17 && !U && !(size3 == 3 && !Q)) ||
                  ((opc == 0x14 || opc == 0x15) && size3 != 3))
@@ -293,6 +293,17 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
                                                   * MIN pairwise stay helpers */
             }
         }
+    } else if ((insn & 0x9F200C00u) == 0x0E200000u) {
+        /* Three different widths. Exclude saturation and polynomial forms. */
+        unsigned opc = (insn >> 12) & 15;
+        if (((insn >> 22) & 3) != 3 && (opc <= 8 || opc == 10 || opc == 12))
+            vclass = VC_DIFF;
+    } else if ((insn & 0xBF208C00u) == 0x0E000800u) {
+        unsigned size = (insn >> 22) & 3, Q = (insn >> 30) & 1;
+        if ((size != 3 || Q) && ((insn >> 12) & 3))
+            vclass = VC_PERM;                    /* ZIP, UZP and TRN */
+    } else if ((insn & 0xFFE0FC00u) == 0x5E000400u) {
+        if ((insn >> 16) & 15) vclass = VC_COPY; /* DUP to scalar */
     } else if ((insn & 0xDF200400u) == 0x5E200400u) {
         /* AdvSIMD scalar three-same (bit28 set): the D-form integer ADD/SUB
          * and compares — size==3 only — plus the allocated FP subset
@@ -359,11 +370,11 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
                ((insn >> 19) & 0xf) != 0) {
         /* AdvSIMD scalar shift-imm: the D-form same-width shifts (immh<3>
          * set), incl. the S/USRA accumulators — glibc/gcc use `add d,d,d` +
-         * `usra` shapes in checksum/hash loops. Narrowing, rounding,
-         * saturating and fixed-point-convert forms keep the helper. */
+         * `usra` shapes in checksum/hash loops. Narrowing, saturating
+         * and fixed-point-convert forms keep the helper. */
         unsigned U = (insn >> 29) & 1, opc = (insn >> 11) & 0x1f;
         if (((insn >> 22) & 1) &&                /* immh & 8: esize 64 */
-            ((opc == 0x0a && !U) || opc == 0x00 || opc == 0x02))
+            ((opc == 0x0a && !U) || opc == 0 || opc == 2 || opc == 4 || opc == 6))
             vclass = VC_SSHIFTI;
     } else if ((insn & 0x9F3E0C00u) == 0x0E200800u) {
         /* two-register misc (21:17 = 10000, 11:10 = 10); the whitelist
@@ -405,6 +416,7 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
             case 0x01:                           /* REV16 */
                 if (size == 0) vclass = VC_2MISC;
                 break;
+            case 0x06: case 0x26:                /* SADALP / UADALP */
             case 0x02: case 0x22:                /* SADDLP / UADDLP */
             case 0x04: case 0x24:                /* CLS / CLZ */
                 if (size <= 2) vclass = VC_2MISC;
@@ -420,6 +432,9 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
             case 0x0a:                           /* CMLT #0 */
             case 0x0b: case 0x2b:                /* ABS / NEG */
                 if (!(size == 3 && !Q)) vclass = VC_2MISC;
+                break;
+            case 0x14: case 0x34: case 0x32:    /* SQXTN, UQXTN, SQXTUN */
+                if (size <= 2) vclass = VC_SATN;
                 break;
             case 0x12:                           /* XTN / XTN2 */
             case 0x33:                           /* SHLL / SHLL2 */
@@ -473,7 +488,7 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
     } else if ((insn & 0xBFE08400u) == 0x2E000000u) {
         /* EXT: a 64-bit result can only start within the first eight bytes. */
         if ((insn & (1u << 30)) || !(insn & (1u << 14)))
-            vclass = VC_EXT;
+            vclass = VC_PERM;
     } else if ((insn & 0x9F3E0C00u) == 0x0E300800u) {
         /* across-lanes reductions (21:17 = 11000) */
         unsigned U = (insn >> 29) & 1, Q = (insn >> 30) & 1;
@@ -512,9 +527,10 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
         /* shift immediate (28:23 = 011110, bit10 = 1, immh != 0) */
         unsigned U = (insn >> 29) & 1, opc = (insn >> 11) & 0x1f;
         unsigned immh = (insn >> 19) & 0xf;
-        if ((opc == 0x0a && !U) || opc == 0x00 || opc == 0x02)
-            vclass = VC_SHIFTI;                  /* +S/USRA accumulate */
-        else if ((opc == 0x10 && !U && immh <= 7) ||   /* SHRN(2): narrow */
+        if ((immh <= 7 || (insn & (1u << 30))) &&
+            ((opc == 0x0a && !U) || opc == 0 || opc == 2 || opc == 4 || opc == 6))
+            vclass = VC_SHIFTI;
+        else if (((opc == 0x10 || opc == 0x11) && !U && immh <= 7) || /* [R]SHRN */
                  (opc == 0x14 && immh <= 7))           /* S/USHLL(2): widen */
             vclass = VC_SHIFTI;
     } else if ((insn & 0x9FE08400u) == 0x0E000400u) {
