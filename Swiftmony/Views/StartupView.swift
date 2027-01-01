@@ -28,7 +28,8 @@ struct StartupView: View {
             if state.saving || state.restoring {
                 ProgressView(state.saving ? "正在保存系统数据" : "正在载入系统数据")
             } else if let frame, let machine, task != nil, state.hasContent || showBlankDisplay {
-                GuestDisplay(frame: frame, device: machine)
+                GuestDisplay(frame: frame, device: machine,
+                             active: phase == .active && !showLog && !showStatus && !confirmStop)
                     .background(.black)
                     .defersSystemGestures(on: immersive ? [.horizontal, .bottom] : [])
                     .overlay {
@@ -296,85 +297,5 @@ struct StartupView: View {
     private func stop() {
         task?.cancel()
         machine?.pause(false)
-    }
-}
-
-private struct GuestDisplay: View {
-    let frame: CGImage
-    let device: BootDevice
-
-    var body: some View {
-        GeometryReader { proxy in
-            let scale = min(proxy.size.width / CGFloat(frame.width), proxy.size.height / CGFloat(frame.height))
-            let size = CGSize(width: CGFloat(frame.width) * scale, height: CGFloat(frame.height) * scale)
-            Image(decorative: frame, scale: 1)
-                .resizable()
-                .frame(width: size.width, height: size.height)
-                .overlay { TouchSurface(device: device) }
-                .accessibilityLabel("鸿蒙系统画面")
-                .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-        }
-    }
-}
-
-// DragGesture folds all fingers into a single drag. UIKit keeps a stable
-// UITouch for each contact and reports cancellations during system gestures.
-private struct TouchSurface: UIViewRepresentable {
-    let device: BootDevice
-
-    func makeUIView(context: Context) -> Surface {
-        let view = Surface()
-        view.isMultipleTouchEnabled = true
-        view.device = device
-        return view
-    }
-
-    func updateUIView(_ view: Surface, context: Context) {
-        if view.device !== device {
-            view.releaseTouches()
-            view.device = device
-        }
-    }
-
-    static func dismantleUIView(_ view: Surface, coordinator: ()) {
-        view.releaseTouches()
-    }
-
-    final class Surface: UIView {
-        weak var device: BootDevice?
-        private var slots: [UITouch: UInt8] = [:]
-
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            for touch in touches {
-                guard let slot = (0..<UInt8(SMMaxTouches)).first(where: { !slots.values.contains($0) })
-                else { break }
-                slots[touch] = slot
-            }
-            touchesMoved(touches, with: event)
-        }
-
-        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            for touch in touches {
-                guard let slot = slots[touch] else { continue }
-                let point = touch.location(in: self)
-                device?.touch(CGPoint(x: point.x / max(1, bounds.width), y: point.y / max(1, bounds.height)),
-                              down: true, slot: slot)
-            }
-        }
-
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-            for touch in touches {
-                if let slot = slots.removeValue(forKey: touch) { device?.touch(.zero, down: false, slot: slot) }
-            }
-        }
-
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-            touchesEnded(touches, with: event)
-        }
-
-        func releaseTouches() {
-            for slot in slots.values { device?.touch(.zero, down: false, slot: slot) }
-            slots.removeAll()
-        }
     }
 }

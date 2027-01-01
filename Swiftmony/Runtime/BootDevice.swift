@@ -25,15 +25,45 @@ nonisolated final class BootDevice: @unchecked Sendable {
         sm_device_contact(device, slot, Float(point.x), Float(point.y), down)
     }
 
-    func keyboard(_ connected: Bool) {
-        sm_device_keyboard(device, connected)
+    enum KeyboardSource { case screen, accessory }
+    @MainActor private var keyboards: Set<KeyboardSource> = []
+    @MainActor private var heldKeys: Set<UInt16> = []
+
+    @MainActor func keyboard(_ connected: Bool, source: KeyboardSource = .screen) {
+        let wasEmpty = keyboards.isEmpty
+        if connected {
+            keyboards.insert(source)
+        } else {
+            if source == .accessory { releaseKeys() }
+            keyboards.remove(source)
+        }
+        if wasEmpty != keyboards.isEmpty { sm_device_keyboard(device, !keyboards.isEmpty) }
     }
 
-    func key(_ code: UInt16, modifiers: [UInt16] = []) {
-        for modifier in modifiers { sm_device_key(device, modifier, true) }
+    @MainActor func physicalKey(_ usage: Int, down: Bool) -> Bool {
+        let code = sm_keyboard_code(UInt16(clamping: usage))
+        guard code != 0 else { return false }
+        if down {
+            guard heldKeys.insert(code).inserted else { return true }
+        } else if heldKeys.remove(code) == nil {
+            return false
+        }
+        sm_device_key(device, code, down)
+        return true
+    }
+
+    @MainActor func releaseKeys() {
+        for code in heldKeys { sm_device_key(device, code, false) }
+        heldKeys.removeAll()
+    }
+
+    @MainActor func key(_ code: UInt16, modifiers: [UInt16] = []) {
+        guard !heldKeys.contains(code) else { return }
+        let temporary = modifiers.filter { !heldKeys.contains($0) }
+        for modifier in temporary { sm_device_key(device, modifier, true) }
         sm_device_key(device, code, true)
         sm_device_key(device, code, false)
-        for modifier in modifiers.reversed() { sm_device_key(device, modifier, false) }
+        for modifier in temporary.reversed() { sm_device_key(device, modifier, false) }
     }
 
     // UIDevice monitoring is shared by every window in this process.

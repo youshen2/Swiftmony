@@ -9,10 +9,28 @@ constexpr const char *names[] = {"Swiftmony Touchscreen", "Swiftmony Buttons", "
 constexpr const char *capabilities[] = {
     "PROP=2\nEV=b\nKEY=400 0 0 0 0 0\nABS=260800000000003\n",
     "PROP=0\nEV=3\nKEY=100040000000 1e000000000000 0\n",
-    "PROP=0\nEV=100003\nKEY=6000ffffffffffff fffffffffffffffe\n",
+    "PROP=0\nEV=100003\nKEY=6080ffffffffffff fffffffffffffffe\n",
 };
 bool button(int key) { return (key >= 113 && key <= 116) || key == 158 || key == 172; }
 } // namespace
+
+// USB HID usage page 0x07 (UIKey.keyCode) to Linux EV_KEY. Preserve
+// physical key positions so the guest IME handles layout and modifiers.
+uint16_t sm_keyboard_code(uint16_t usage) {
+    static constexpr u8 keyboard[] = {
+        30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, // A-M
+        49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44, // N-Z
+        2, 3, 4, 5, 6, 7, 8, 9, 10, 11, // 1-0
+        28, 1, 14, 15, 57, 12, 13, 26, 27, 43, 43, 39, 40, 41, 51, 52, 53, 58,
+        59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88, // F1-F12
+        99, 70, 119, 110, 102, 104, 111, 107, 109, 106, 105, 108, 103,
+        69, 98, 55, 74, 78, 96, 79, 80, 81, 75, 76, 77, 71, 72, 73, 82, 83, 86,
+    };
+    static constexpr u8 modifiers[] = {29, 42, 56, 125, 97, 54, 100, 126};
+    if (usage >= 4 && usage < 4 + std::size(keyboard))
+        return keyboard[usage - 4];
+    return usage >= 0xe0 && usage <= 0xe7 ? modifiers[usage - 0xe0] : 0;
+}
 
 void Scratch::inputDevices() {
     for (auto path :
@@ -275,6 +293,7 @@ s64 Process::inputCall(Descriptor &d) {
         else if (keyboard) {
             for (int k = 1; k <= 111; ++k)
                 bit(k);
+            bit(119);
             bit(125);
             bit(126);
         } else

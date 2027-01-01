@@ -72,9 +72,11 @@ static void keyboard(const char *firmware) {
     auto fd = open();
     int buttons = Guest::call(p, 56, -100, g.text("/dev/input/event1"), 0x800);
     assert(fd >= 0 && buttons >= 0);
-    sm_device_key(&g.device, 42, true);
-    sm_device_key(&g.device, 30, true);
-    sm_device_key(&g.device, 30, false);
+    sm_device_key(&g.device, sm_keyboard_code(0xe1), true);
+    sm_device_key(&g.device, sm_keyboard_code(4), true);
+    sm_device_key(&g.device, sm_keyboard_code(4), false);
+    assert(sm_keyboard_code(0x4f) == 106 && sm_keyboard_code(0x58) == 96);
+    assert(sm_keyboard_code(0xffff) == 0);
     sm_device_key(&g.device, 172, true);
     g.kernel.deliverInput();
     auto keys = events(g, fd);
