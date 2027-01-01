@@ -1,6 +1,6 @@
 #pragma once
 #include "cpu.h"
-#define A64_DTLB_ENTRIES 1024
+#define A64_DTLB_ENTRIES 4096
 #define A64_ITLB_ENTRIES 4096
 /* Each pair holds a complemented page number and the host address bias.
  * A zero tag always misses, even for a guest access to page zero. */
