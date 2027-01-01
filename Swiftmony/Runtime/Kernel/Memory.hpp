@@ -46,11 +46,13 @@ struct AddressSpace {
     bool privateBarrier = false;
     u64 heap = 0x60000000, nextMap = 0x200000000;
     struct Translation {
-        u64 base;
-        int protection;
+        // Guest addresses use 48 bits. Store access flags in the high bits
+        // to keep each cached translation at 32 bytes.
+        u64 base : 56;
+        int protection : 4;
+        bool writable : 1;
         u8 *page;
         Storage *file;
-        bool writable;
         u64 imagePage = 0;
     };
     std::array<Translation, A64_DTLB_ENTRIES> cache{}, alternate{};

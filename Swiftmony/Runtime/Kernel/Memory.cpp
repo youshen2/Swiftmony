@@ -228,7 +228,7 @@ u8 *AddressSpace::translate(u64 base, int prot, size_t index) {
         if ((prot & Write) && frame.use_count() > 1)
             frame = std::make_shared<Page>(residentKiB, frame->data);
         return publish({base, frame.use_count() == 1 ? r.protection : r.protection & ~Write,
-                        frame->data, nullptr, bool(r.protection & Write)});
+                        bool(r.protection & Write), frame->data, nullptr});
     }
     alignas(16) static u8 zero[pageSize]{};
     u64 off = r.offset + (base - it->first);
@@ -250,13 +250,13 @@ u8 *AddressSpace::translate(u64 base, int prot, size_t index) {
                 onResize = std::make_shared<Storage::Invalidate>([this](const Storage *file) { invalidate(file); });
             backing->watch(onResize);
         }
-        Translation entry{base, r.shared ? r.protection : r.protection & ~Write, source, backing,
-                          bool(r.protection & Write)};
+        Translation entry{base, r.shared ? r.protection : r.protection & ~Write, bool(r.protection & Write),
+                          source, backing};
         if (r.file && r.file->imagePage && !r.shared && !entry.writable)
             entry.imagePage = r.file->imagePage + off / pageSize;
         return publish(entry);
     }
     auto &data = modified[base];
     data = std::make_shared<Page>(residentKiB, source);
-    return publish({base, r.protection, data->data, nullptr, true});
+    return publish({base, r.protection, true, data->data, nullptr});
 }
