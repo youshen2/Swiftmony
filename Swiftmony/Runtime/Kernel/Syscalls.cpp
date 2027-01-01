@@ -61,7 +61,10 @@ File Process::openFile(const std::string &path, bool follow) {
         (isUserAuth() &&
          (path == "/system/lib64/ndk/libteec.so" || path == "/system/lib64/ndk/libuser_auth_tee.z.so")) ||
         (scratch->systemBoot && (path == "/chip_prod/etc/init/hdf_devhost.cfg" ||
-                                 path == "/sys_prod/etc/window/resources/display_manager_config.xml")))
+                                 path == "/sys_prod/etc/window/resources/display_manager_config.xml" ||
+                                 path == "/system/profile/activation_lock.json" ||
+                                 path == "/sys_prod/etc/oobe" ||
+                                 path == "/sys_prod/etc/oobe/oobe_page.json")))
         return boardFile(path);
     if (path == "/vendor/etc/fstab.swiftmony")
         return text("/dev/swiftmony/misc /misc none none nofail\n");
@@ -678,8 +681,26 @@ s64 Process::filesCall() {
             if (scratch->systemBoot && d.file.path == "/chip_prod/etc/init") {
                 // The virtual board has HDF hosts, but no Kirin camera or flash controller.
                 entries.push_back(openFile("/chip_prod/etc/init/hdf_devhost.cfg"));
-            } else if (!scratch->systemBoot || d.file.path != "/vendor/etc/init")
-                entries = volume.list(d.file.path);
+            } else if (!scratch->systemBoot || d.file.path != "/vendor/etc/init") {
+                try {
+                    entries = volume.list(d.file.path);
+                } catch (const std::system_error &e) {
+                    if (!(scratch->systemBoot && d.file.path == "/sys_prod/etc/oobe" &&
+                          e.code().value() == ENOENT))
+                        throw;
+                }
+                if (scratch->systemBoot) {
+                    auto ensure = [&](const std::string &child) {
+                        if (std::none_of(entries.begin(), entries.end(),
+                                         [&](const File &item) { return item.path == child; }))
+                            entries.push_back(openFile(child));
+                    };
+                    if (d.file.path == "/sys_prod/etc")
+                        ensure("/sys_prod/etc/oobe");
+                    else if (d.file.path == "/sys_prod/etc/oobe")
+                        ensure("/sys_prod/etc/oobe/oobe_page.json");
+                }
+            }
         }
         if (d.file.path == "/" || scratch->nodes.contains(d.file.path)) {
             for (const auto &[path, node] : scratch->nodes)

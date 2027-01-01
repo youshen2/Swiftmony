@@ -40,6 +40,12 @@ const u8 transport[] = {
 template <size_t Size> File library(const std::string &path, const u8 (&data)[Size]) {
     return {path, S_IFREG | 0555, Size, [ptr = data] { return File::Bytes(ptr, ptr + Size); }};
 }
+constexpr std::string_view activationProfile = "{\"process\":\"activation_lock\",\"systemability\":[]}\n";
+constexpr std::string_view setupPages =
+    "[{\"key\":\"activation_lock\",\"action\":\"delete\"},"
+    "{\"key\":\"activation_lock_fail\",\"action\":\"delete\"},"
+    "{\"key\":\"recover_key\",\"action\":\"delete\"},"
+    "{\"key\":\"recovery_key_cloud\",\"action\":\"delete\"}]\n";
 
 // The HDF host indices vary by firmware. Preserve the entire device-specific
 // service record for devices connected to the virtual board.
@@ -120,6 +126,16 @@ File Process::boardFile(const std::string &path) {
     }
     if (path.ends_with("_impl.so"))
         return library(path, graphics);
+    // Skip HarmonyOS anti-theft activation lock and recovery key setup pages, which
+    // depend on Huawei's proprietary TEE trusted apps unavailable on the virtual board.
+    if (path == "/system/profile/activation_lock.json")
+        return {path, S_IFREG | 0444, activationProfile.size(),
+                [] { return File::Bytes(activationProfile.begin(), activationProfile.end()); }};
+    if (path == "/sys_prod/etc/oobe")
+        return {path, S_IFDIR | 0555, 0, {}};
+    if (path == "/sys_prod/etc/oobe/oobe_page.json")
+        return {path, S_IFREG | 0444, setupPages.size(),
+                [] { return File::Bytes(setupPages.begin(), setupPages.end()); }};
     auto bytes = volume.lookup(path).read();
     if (path.ends_with("/display_manager_config.xml")) {
         // The SwiftUI display fits entirely inside the host safe area.
