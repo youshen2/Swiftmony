@@ -1470,14 +1470,19 @@ L_LDP64:
         bool is64 = (e->op == PD_LDP64 || e->op == PD_LDP64PRE || e->op == PD_LDP64POST);
         bool post = (e->op == PD_LDP64POST || e->op == PD_LDP32POST);
         bool wb = post || e->op == PD_LDP64PRE || e->op == PD_LDP32PRE;
-        unsigned esz = is64 ? 8 : 4;
         u64 base = reg_xsp(c, e->rn);
         u64 addr = post ? base : base + e->imm;
-        u64 a, b;
-        if (!pd_read(c, dtlb, addr, esz, &a)) NEXT;
-        if (!pd_read(c, dtlb, addr + esz, esz, &b)) NEXT;
-        if (is64) { set_x(c, e->rd, a); set_x(c, e->rm, b); }
-        else { set_x(c, e->rd, (u32)a); set_x(c, e->rm, (u32)b); }
+        if (is64) {
+            V128 pair;
+            if (!pd_read128(c, dtlb, addr, &pair)) NEXT;
+            set_x(c, e->rd, pair.d[0]);
+            set_x(c, e->rm, pair.d[1]);
+        } else {
+            u64 a, b;
+            if (!pd_read(c, dtlb, addr, 4, &a) || !pd_read(c, dtlb, addr + 4, 4, &b)) NEXT;
+            set_x(c, e->rd, a);
+            set_x(c, e->rm, b);
+        }
         if (wb) set_xsp(c, e->rn, post ? base + e->imm : addr);
         NEXT;
     }
@@ -1486,11 +1491,17 @@ L_STP64:
         bool is64 = (e->op == PD_STP64 || e->op == PD_STP64PRE || e->op == PD_STP64POST);
         bool post = (e->op == PD_STP64POST || e->op == PD_STP32POST);
         bool wb = post || e->op == PD_STP64PRE || e->op == PD_STP32PRE;
-        unsigned esz = is64 ? 8 : 4;
         u64 base = reg_xsp(c, e->rn);
         u64 addr = post ? base : base + e->imm;
-        if (!pd_write(c, dtlb, addr, esz, reg_x(c, e->rd))) NEXT;
-        if (!pd_write(c, dtlb, addr + esz, esz, reg_x(c, e->rm))) NEXT;
+        if (is64) {
+            V128 pair;
+            pair.d[0] = reg_x(c, e->rd);
+            pair.d[1] = reg_x(c, e->rm);
+            if (!pd_write128(c, dtlb, addr, &pair)) NEXT;
+        } else {
+            if (!pd_write(c, dtlb, addr, 4, reg_x(c, e->rd))) NEXT;
+            if (!pd_write(c, dtlb, addr + 4, 4, reg_x(c, e->rm))) NEXT;
+        }
         if (wb) set_xsp(c, e->rn, post ? base + e->imm : addr);
         NEXT;
     }
