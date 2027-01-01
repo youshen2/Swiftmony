@@ -96,18 +96,6 @@ struct DescriptorTable {
     std::map<int, GuestHandle> files;
     std::set<int> closeOnExec;
     static constexpr int limit = 4096;
-    int add(GuestHandle handle, int flags = 0, int n = 0) {
-        if (n < 0)
-            return -22;
-        for (auto it = files.lower_bound(n); it != files.end() && it->first == n; ++it)
-            ++n;
-        if (n >= limit)
-            return -24;
-        files.emplace(n, std::move(handle));
-        if (flags & 0x80000)
-            closeOnExec.insert(n);
-        return n;
-    }
     GuestHandle get(int fd) const {
         auto it = files.find(fd);
         return it == files.end() ? nullptr : it->second;

@@ -109,7 +109,7 @@ s64 Process::eventCall() {
     auto make = [&](const char *path, int flags, auto events) {
         auto d = std::make_shared<Descriptor>(File{path, S_IFREG | 0600, 0, {}}, flags | 2);
         d->events = events;
-        return table->add(d, flags);
+        return addFile(d, flags);
     };
     if (nr == 20)
         return make("epoll", (int)x[0], std::make_shared<Events>());
@@ -133,7 +133,7 @@ s64 Process::eventCall() {
     if (nr == 73 || nr == 72) {
         bool poll = nr == 73;
         u64 count = poll ? x[1] : x[0], timespec = poll ? x[2] : x[4];
-        if (count > DescriptorTable::limit)
+        if (count > (poll ? group->limits[7].current : DescriptorTable::limit))
             return -22;
         int hits = 0;
         if (poll) {

@@ -193,6 +193,24 @@ File Process::procFile(const std::string &path, bool follow) {
         return text(s);
     }
     std::ostringstream result;
+    if (name == "limits") {
+        static constexpr const char *names[] = {
+            "CPU time", "file size", "data size", "stack size", "core file size", "resident set",
+            "processes", "open files", "locked memory", "address space", "file locks", "pending signals",
+            "msgqueue size", "nice priority", "realtime priority", "realtime timeout"};
+        static constexpr const char *units[] = {
+            "seconds", "bytes", "bytes", "bytes", "bytes", "bytes", "processes", "files",
+            "bytes", "bytes", "locks", "signals", "bytes", "", "", "us"};
+        auto value = [](u64 limit) { return limit == UINT64_MAX ? "unlimited" : std::to_string(limit); };
+        result << std::left << std::setw(26) << "Limit" << std::setw(21) << "Soft Limit" << std::setw(21)
+               << "Hard Limit" << "Units\n";
+        for (size_t i = 0; i < t->group->limits.size(); ++i) {
+            auto &limit = t->group->limits[i];
+            result << std::setw(26) << (std::string("Max ") + names[i]) << std::setw(21)
+                   << value(limit.current) << std::setw(21) << value(limit.maximum) << units[i] << "\n";
+        }
+        return text(result.str());
+    }
     if (name == "status" || name == "stat") {
         auto threads = std::count_if(kernel->tasks.begin(), kernel->tasks.end(),
                                      [&](auto &item) { return item.second->pid == t->pid; });
@@ -286,7 +304,7 @@ std::vector<File> Process::listProc(const std::string &path) {
             add(std::to_string(fd));
     } else if (entry.empty()) {
         for (auto name : {"task", "fd", "attr", "ns", "exe", "root", "cwd", "cmdline", "stat", "status",
-                          "maps", "comm", "oom_score_adj", "environ", "net"})
+                          "maps", "comm", "oom_score_adj", "environ", "net", "limits"})
             add(name);
     } else if (entry == "net") {
         add("dev");

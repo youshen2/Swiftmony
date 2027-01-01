@@ -107,7 +107,7 @@ s64 Process::filesCall() {
             d->input->keys = d->file.path.back() == '1';
             kernel->inputs.push_back(d->input);
         }
-        auto result = table->add(d, flags);
+        auto result = addFile(d, flags);
         if (result >= 0 && d->file.path.ends_with(".hap") && group->name == "foundation" &&
             S_ISREG(d->file.mode))
             kernel->packagesOpened.insert(d->file.path);
@@ -236,17 +236,21 @@ s64 Process::filesCall() {
         if (!handle)
             return -9;
         if (nr == 23)
-            return table->add(handle);
+            return addFile(handle);
         if (nr == 24) {
-            if (x[1] >= DescriptorTable::limit || (int)x[1] == fd)
+            if ((x[2] & ~0x80000ull) || (int)x[1] == fd)
                 return -22;
+            if ((u32)x[1] >= group->limits[7].current)
+                return -9;
             table->close((int)x[1]);
-            return table->add(handle, (int)x[2], (int)x[1]);
+            return addFile(handle, (int)x[2], (int)x[1]);
         }
         switch (x[1]) {
         case 0:
         case 1030:
-            return table->add(handle, x[1] ? 0x80000 : 0, (int)x[2]);
+            if ((u32)x[2] >= group->limits[7].current)
+                return -22;
+            return addFile(handle, x[1] ? 0x80000 : 0, (int)x[2]);
         case 1:
             return table->closeOnExec.contains(fd);
         case 2:
@@ -343,7 +347,7 @@ s64 Process::filesCall() {
                 return -13;
             auto d = std::make_shared<Descriptor>(std::move(f), (int)x[2]);
             d->control = true;
-            return table->add(d, (int)x[2]);
+            return addFile(d, (int)x[2]);
         }
         if (auto it = scratch->nodes.find(path); it != scratch->nodes.end() && it->second.data) {
             auto b = it->second.data;
@@ -1107,8 +1111,6 @@ s64 Process::syscall() {
         return eventCall();
     case 280:
         return interfaceStats();
-    case 165:
-        return -22;
     case 166:
         return std::exchange(mask, (u32)x[0] & 0777);
     case 43:
@@ -1159,19 +1161,12 @@ s64 Process::syscall() {
         put(x[0], u, sizeof u);
         return 0;
     }
+    case 153:
     case 163:
-    case 261: {
-        if (auto ptr = x[8] == 163 ? x[1] : x[3]) {
-            u64 limits[2] = {~0ull, ~0ull};
-            auto resource = x[8] == 163 ? x[0] : x[1];
-            if (resource == 3)
-                limits[0] = 8 << 20;
-            if (resource == 7)
-                limits[0] = limits[1] = DescriptorTable::limit;
-            put(ptr, limits, sizeof limits);
-        }
-        return 0;
-    }
+    case 164:
+    case 165:
+    case 261:
+        return resourceCall();
     case 278: {
         File::Bytes b(std::min<u64>(x[1], 1 << 20));
         arc4random_buf(b.data(), b.size());
@@ -1191,6 +1186,11 @@ s64 Process::processCall() {
         bool byId = x[8] == 95;
         int wanted = byId ? (x[0] == 1 ? (int)x[1] : -1) : (int)x[0];
         int options = (int)x[byId ? 3 : 2];
+        if (byId && (x[0] > 3 || !(options & 14) || (x[0] == 1 && wanted <= 0) ||
+                     (x[0] == 2 && (int)x[1] < 0)))
+            return -22;
+        if (options & ~(0xe0000000u | (byId ? 0x0100000fu : 0xbu)))
+            return -22;
         bool nonblocking = false;
         if (byId && x[0] == 3) {
             auto d = table->get((int)x[1]);
@@ -1200,10 +1200,16 @@ s64 Process::processCall() {
             nonblocking = d->flags & 0x800;
         }
         auto &children = group->children;
-        auto it = wanted > 0 ? children.find(wanted) : children.begin();
-        if (it == children.end()) {
+        s64 pgid = byId ? (x[0] == 2 ? (x[1] ? (int)x[1] : group->pgid) : 0)
+                        : wanted == 0 ? group->pgid : wanted < -1 ? -(s64)wanted : 0;
+        auto it = wanted > 0 ? children.find(wanted)
+                             : std::find_if(children.begin(), children.end(), [&](const auto &entry) {
+                                   return !pgid || entry.second.pgid == pgid;
+                               });
+        if (it == children.end() || (byId && !(options & 4))) {
             for (auto &[_, task] : kernel->tasks) {
-                if (task->group->parent == pid && (wanted <= 0 || wanted == task->pid)) {
+                if (task->group->parent == pid && (wanted <= 0 || wanted == task->pid) &&
+                    (!pgid || pgid == task->group->pgid)) {
                     if (nonblocking && !(options & 1))
                         return -11;
                     if (!(options & 1))
@@ -1229,8 +1235,13 @@ s64 Process::processCall() {
             put(x[2], info, sizeof info);
         } else if (!byId && x[1])
             put(x[1], &status, 4);
-        if (!(options & 0x01000000))
+        if (auto usage = x[byId ? 4 : 3])
+            putUsage(usage, it->second.cpuTime, it->second.maxRSS);
+        if (!(byId && (options & 0x01000000))) {
+            group->childrenTime += it->second.cpuTime;
+            group->childrenRSS = std::max(group->childrenRSS, it->second.maxRSS);
             children.erase(it);
+        }
         return byId ? 0 : id;
     }
     auto path = resolve(-100, x[0]);

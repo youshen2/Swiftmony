@@ -42,6 +42,10 @@ struct Process : Machine {
     }
     Credential credentials() const { return {pid, uid, gid}; }
     int uid = 0, gid = 0, nice = 0;
+    int addFile(GuestHandle file, int flags = 0, int first = 0);
+    u64 peakRSS() const { return std::max<u64>(group->maxRSS, vm->modified.size() * 4); }
+    s64 resourceCall();
+    void putUsage(u64 destination, u64 duration, u64 rss);
     u64 affinity = Processor::online;
     unsigned processor() const { return Processor::select(tid, affinity); }
     u64 threadToken = 0, firstToken = 0;

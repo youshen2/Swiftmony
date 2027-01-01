@@ -110,7 +110,7 @@ s64 Process::interfaceStats() {
         if (!path.starts_with("@bpf/") || !path.ends_with("/iface_stats_map"))
             return -2;
         File map{name, S_IFREG | 0400, 0, [] { return File::Bytes{}; }};
-        return table->add(std::make_shared<Descriptor>(std::move(map)), 0x80000);
+        return addFile(std::make_shared<Descriptor>(std::move(map)), 0x80000);
     }
     if (command != lookup && command != nextKey)
         return -38;

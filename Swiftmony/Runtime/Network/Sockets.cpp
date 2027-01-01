@@ -102,7 +102,7 @@ s64 Process::socketCall() {
         auto h = std::make_shared<Descriptor>(
             pipe ? File{"pipe:", S_IFIFO | 0600, 0, {}} : File{"socket:", S_IFSOCK | 0777, 0, {}}, flags);
         h->socket = std::move(socket);
-        return table->add(h, flags);
+        return addFile(h, flags);
     };
     if (nr == 198 || nr == 199 || nr == 59) {
         bool pipe = nr == 59;
@@ -554,7 +554,7 @@ s64 Process::transferSocket(const GuestHandle &h) {
             for (auto &item : packet.files) {
                 if (!msg.control || msg.controlLength - used < 20 + files.size() * 4)
                     break;
-                int fd = table->add(item, flags & 0x40000000 ? Cloexec : 0);
+                int fd = addFile(item, flags & 0x40000000 ? Cloexec : 0);
                 if (fd < 0)
                     break;
                 files.push_back(fd);

@@ -24,6 +24,16 @@ Use **Stop** in the bottom toolbar and wait for saving to finish. The app compre
 
 For a standalone command, open **命令行** (Shell) and enter `uname -a` or `ls /system/bin | grep ^init`. Each invocation starts a fresh process environment.
 
+## Run the virtual kernel tests
+
+On an Apple silicon Mac, set `FIRMWARE` to a directory containing the extracted `system.img` and run this command from the project root.
+
+```sh
+make -j6 -f Tests/Makefile test FIRMWARE="/path/to/partitions"
+```
+
+The tests call the ARM64 syscall dispatcher with guest registers and mapped memory. Each case gets a fresh virtual kernel. The partition images stay read-only and the tests use temporary guest data independent of the container archive.
+
 ## Rebuild the guest drivers
 
 This step is only needed for driver development. Install Clang, Clang++, LLD (`ld.lld`), Python 3, curl, tar and the OpenSSL 3.6 headers. Set `OPENSSL_INCLUDE` to the directory containing `openssl/evp.h` if it is outside `/opt/homebrew/opt/openssl@3/include`.

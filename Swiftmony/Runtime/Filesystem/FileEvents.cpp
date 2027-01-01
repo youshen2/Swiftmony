@@ -75,7 +75,7 @@ s64 Process::notificationCall() {
             h->notifications->fileFlags = (int)x[1];
         }
         kernel->watchers.emplace_back(h->notifications);
-        return table->add(h, flags);
+        return addFile(h, flags);
     }
     auto h = table->get((int)x[0]);
     if (!h)
@@ -131,7 +131,7 @@ s64 Process::notificationCall() {
             break;
         int fd = -1;
         if (record.file) {
-            fd = table->add(record.file, stream.fileFlags);
+            fd = addFile(record.file, stream.fileFlags);
             if (fd < 0)
                 return used ? (s64)used : fd;
             memcpy(record.bytes.data() + 16, &fd, 4);

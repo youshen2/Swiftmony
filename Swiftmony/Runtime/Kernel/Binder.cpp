@@ -250,7 +250,7 @@ u32 Binder::transact(Process &p, Thread &t, Transaction tx, bool reply, u64 extr
         auto file = p.table->get(fd);
         if (!file)
             return -1;
-        int n = receiver->table->add(file, 0x80000);
+        int n = receiver->addFile(file, 0x80000);
         if (n >= 0)
             transferred.push_back(n);
         return n;

@@ -4,7 +4,7 @@
 int Process::openPidFD(int target, int flags) {
     auto fd = std::make_shared<Descriptor>(File{"anon_inode:[pidfd]", 0700, 0, {}}, flags | 2);
     fd->observedPid = target;
-    return table->add(fd, 0x80000);
+    return addFile(fd, 0x80000);
 }
 
 s64 Process::cloneTask() {
@@ -38,7 +38,7 @@ s64 Process::cloneTask() {
     child->cpu.m = child.get();
     child->cpu.excl_valid = false;
     child->cpu.x[0] = 0;
-    child->cpu.icount = 0;
+    child->cpu.icount = child->sliceStart = 0;
     child->graphicsContext = 0;
     if ((flags & 0x100) && !(flags & 0x4000))
         child->signalStack = {};
@@ -65,7 +65,8 @@ s64 Process::cloneTask() {
     if (!thread) {
         child->pid = id;
         child->group = std::make_shared<Group>(*group);
-        child->group->cpuTime = 0;
+        child->group->cpuTime = child->group->childrenTime = 0;
+        child->group->maxRSS = child->group->childrenRSS = 0;
         child->group->timers.clear();
         child->group->timerSignals.clear();
         child->group->nextTimer = 0;

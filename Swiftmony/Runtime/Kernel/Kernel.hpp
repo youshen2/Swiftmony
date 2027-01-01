@@ -20,7 +20,8 @@ struct Action {
     u64 handler, flags, restorer, mask;
 };
 struct ChildStatus {
-    int code, uid;
+    int code, uid, pgid;
+    u64 cpuTime, maxRSS;
 };
 // The user-supplied part of an AArch64 siginfo_t, including sigval.
 struct SignalInfo {
@@ -35,6 +36,9 @@ struct GuestTimer {
     int overrun = 0;
     bool relative = false;
 };
+struct ResourceLimit {
+    u64 current = UINT64_MAX, maximum = UINT64_MAX;
+};
 struct Group {
     int parent = 0, pgid = 1, sid = 1;
     int exitSignal = 17;
@@ -46,7 +50,9 @@ struct Group {
     u64 token = 0;
     int oomScore = 0;
     int dumpable = 1;
-    u64 cpuTime = 0;
+    u64 cpuTime = 0, childrenTime = 0;
+    u64 maxRSS = 0, childrenRSS = 0;
+    std::array<ResourceLimit, 16> limits{};
     int nextTimer = 0;
     std::map<int, GuestTimer> timers;
     std::map<int, int> timerSignals;

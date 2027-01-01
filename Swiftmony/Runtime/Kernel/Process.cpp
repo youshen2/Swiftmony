@@ -130,11 +130,14 @@ std::vector<std::string> split(const std::string &s) {
 Process::Process(const char *directory, const char *model, const char *serial, SMProgress keepGoing,
                  SMLog output)
     : volume(directory), model(model), serial(serial), output(output), running(keepGoing) {
+    group->limits[3].current = 8 << 20;
+    group->limits[7] = {DescriptorTable::limit, DescriptorTable::limit};
+    group->limits[13] = group->limits[14] = {0, 0}; // nice and realtime priority
     cpu.m = this;
     cpu.cntfrq = 1000000000;
     sysreg_init(&cpu);
     for (int i = 0; i < 3; ++i)
-        table->add(std::make_shared<Descriptor>(File{"/dev/console", S_IFCHR | 0666, 0, {}}, i ? 1 : 0));
+        addFile(std::make_shared<Descriptor>(File{"/dev/console", S_IFCHR | 0666, 0, {}}, i ? 1 : 0));
 }
 
 void Process::load(const std::string &path, const std::string &arguments) {

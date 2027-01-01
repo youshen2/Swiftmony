@@ -151,7 +151,9 @@ void Kernel::reap() {
             if (parent) {
                 int sig = p.group->exitSignal;
                 if (sig == 17 && (*parent->group->actions)[17].handler != 1)
-                    parent->group->children.emplace(p.pid, ChildStatus{p.status, p.uid});
+                    parent->group->children.emplace(
+                        p.pid, ChildStatus{p.status, p.uid, p.group->pgid, p.group->cpuTime + p.group->childrenTime,
+                                           std::max(p.peakRSS(), p.group->childrenRSS)});
                 if (sig > 0 && sig <= 64)
                     signal(parent->pid, sig);
                 if (parent->vforkChild == p.pid)
@@ -244,6 +246,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     elapsed += p.sliceNanoseconds();
                     busyTime[core] += p.sliceNanoseconds();
                     p.group->cpuTime += p.sliceNanoseconds();
+                    p.group->maxRSS = p.peakRSS();
                 }
                 for (auto expiry : {p.deadline, p.wakeTime})
                     if (expiry && next > expiry)
