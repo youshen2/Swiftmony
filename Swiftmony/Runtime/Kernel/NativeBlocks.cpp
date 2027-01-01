@@ -170,6 +170,7 @@ struct NativeBlocks::Cache {
     struct Samples {
         u64 hash = 0;
         std::array<u8, pageSize / 4> heat{};
+        BranchHistory history{};
     };
     std::array<Samples, 2u << indexBits> samples{};
     JitEnv env{};
@@ -237,7 +238,8 @@ struct NativeBlocks::Cache {
         cold = {};
     }
 
-    const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm, PDEnt *decoded) {
+    const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm, PDEnt *decoded,
+                     BranchHistory *&history) {
         u64 base = down(pc);
         u64 hash = imagePage * 0x9e3779b97f4a7c15ULL;
         auto &pair = pages[hash >> (64 - indexBits)];
@@ -248,6 +250,7 @@ struct NativeBlocks::Cache {
             auto &sample = samples[hash >> (63 - indexBits)];
             if (sample.hash != hash)
                 sample = {hash};
+            history = &sample.history;
             auto &heat = sample.heat[index];
             if (heat >= 6 || ++heat < 6)
                 return nullptr;
@@ -257,8 +260,9 @@ struct NativeBlocks::Cache {
                 cold = {next, next, next + coldSize, 0};
                 next += coldSize;
             }
-            jit_fe_block(code, pc, &ir, decoded, JIT_MAX_BLOCK_INSNS);
-            auto entry = emit(&ir, pc, page ? page->entries.data() : nullptr);
+            const auto *targets = page ? page->entries.data() : nullptr;
+            jit_fe_block(code, pc, &ir, decoded, JIT_MAX_BLOCK_INSNS, targets, history);
+            auto entry = emit(&ir, pc, targets);
             if (!entry)
                 return nullptr;
             heat = 0;
@@ -291,7 +295,8 @@ NativeBlocks::NativeBlocks() {
 }
 
 u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u64 limit) {
-    if (const auto *entry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded)) {
+    BranchHistory *history = nullptr;
+    if (const auto *entry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded, history)) {
         auto &env = cache->env;
         env.c = &cpu;
         env.dtlb = cpu.m->vm->fast.data();
@@ -311,13 +316,13 @@ u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u
     }
     // Sample cold code through the interpreter before spending code space.
     return pd_run(&cpu, decoded, code, &cpu.m->exception, std::min(limit, cpu.icount + 32),
-                  cpu.m->vm->fast.data());
+                  cpu.m->vm->fast.data(), history);
 }
 #else
 struct NativeBlocks::Cache {};
 NativeBlocks::NativeBlocks() = default;
 u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64, u64 limit) {
-    return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, cpu.m->vm->fast.data());
+    return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, cpu.m->vm->fast.data(), nullptr);
 }
 #endif
 NativeBlocks::~NativeBlocks() = default;

@@ -135,7 +135,10 @@ static void chainedPages(const char *firmware) {
     u32 second[] = {0xf9000083, 0xf1000400, 0x54ff7fc1, 0xd4000001};
     // cmp xzr,xzr / ldp x3,x5,[x1] / stp x3,x5,[x2] / cmp x1,#0 / svc #0
     u32 pair[] = {0xeb1f03ff, 0xa9401423, 0xa9001443, 0xf100003f, 0xd4000001};
+    // adds x3,x9,#0 / b.eq done / add x3,x3,#2 / tbz x9,#1,done / subs x3,x3,#1 / done: svc
+    u32 guards[] = {0xb1000123, 0x54000080, 0x91000863, 0x36080049, 0xf1000463, 0xd4000001};
     File::Bytes bytes(pageSize * 2);
+    memcpy(bytes.data() + 128, guards, sizeof guards);
     memcpy(bytes.data(), first, sizeof first);
     memcpy(bytes.data() + pageSize, second, sizeof second);
     memcpy(bytes.data() + 64, pair, sizeof pair);
@@ -153,6 +156,18 @@ static void chainedPages(const char *firmware) {
         p.runSlice();
         assert(p.cpu.icount == before + 32 * 6 + 1 && p.get<u64>(address) == 528);
         assert(p.cpu.pc == pc + pageSize + sizeof second);
+    }
+    // Warm the fallthrough first, then take each guard at a different
+    // retirement count. Neither path may see the later flags or register.
+    for (int i = 0; i < 10; ++i) {
+        unsigned value = i < 8 ? 2 : i - 8;
+        auto before = p.cpu.icount;
+        p.cpu.pc = pc + 128;
+        p.cpu.x[9] = value;
+        p.runSlice();
+        assert(p.cpu.icount == before + (value == 0 ? 3 : value == 1 ? 5 : 6));
+        assert(p.cpu.x[3] == (value ? 3 : 0));
+        assert(p.cpu.nzcv == (value == 0 ? 0x40000000 : value == 1 ? 0 : 0x20000000));
     }
     // Warm both execution paths, then fault only the second half of a pair.
     // The fault identifies the start of the access, and LDP commits neither register.

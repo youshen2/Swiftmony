@@ -614,7 +614,7 @@ static inline bool pd_write128(CPU *c, const FastSet *dtlb, u64 va, const V128 *
  * nearly every dispatch. pd_run executes instructions back-to-back and
  * returns to the scheduler on exception, page change or quantum end. */
 u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 limit,
-           const FastSet *dtlb) {
+           const FastSet *dtlb, BranchHistory *history) {
     const u64 fetchPageBase = c->pc & ~4095ULL;
     /* Range default + per-id overrides: the override is the point. */
 #pragma GCC diagnostic push
@@ -891,27 +891,35 @@ L_BL:
         set_x(c, 30, c->cur_insn_pc + 4);
         c->pc = c->cur_insn_pc + e->imm;
         NEXT;
+#define BRANCH(taken) do { \
+        if (taken) c->pc = c->cur_insn_pc + e->imm; \
+        else if (history) { \
+            unsigned slot = (unsigned)(c->cur_insn_pc - fetchPageBase) / 4; \
+            history->fallthrough[slot / 64] |= 1ULL << (slot % 64); \
+        } \
+    } while (0)
 L_BCOND:
-        if (cond_holds(c, e->rd)) c->pc = c->cur_insn_pc + e->imm;
-        NEXT;
+    BRANCH(cond_holds(c, e->rd));
+    NEXT;
 L_CBZ64:
-    if (reg_x(c, e->rd) == 0) c->pc = c->cur_insn_pc + e->imm;
+    BRANCH(reg_x(c, e->rd) == 0);
     NEXT;
 L_CBZ32:
-    if ((u32)reg_x(c, e->rd) == 0) c->pc = c->cur_insn_pc + e->imm;
+    BRANCH((u32)reg_x(c, e->rd) == 0);
     NEXT;
 L_CBNZ64:
-    if (reg_x(c, e->rd) != 0) c->pc = c->cur_insn_pc + e->imm;
+    BRANCH(reg_x(c, e->rd) != 0);
     NEXT;
 L_CBNZ32:
-    if ((u32)reg_x(c, e->rd) != 0) c->pc = c->cur_insn_pc + e->imm;
+    BRANCH((u32)reg_x(c, e->rd) != 0);
     NEXT;
 L_TBZ:
-    if (!((reg_x(c, e->rd) >> e->rm) & 1)) c->pc = c->cur_insn_pc + e->imm;
+    BRANCH(!((reg_x(c, e->rd) >> e->rm) & 1));
     NEXT;
 L_TBNZ:
-    if (((reg_x(c, e->rd) >> e->rm) & 1)) c->pc = c->cur_insn_pc + e->imm;
+    BRANCH(((reg_x(c, e->rd) >> e->rm) & 1));
     NEXT;
+#undef BRANCH
 L_BR:
     c->pc = reg_x(c, e->rn); NEXT;
 L_BLR:

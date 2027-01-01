@@ -37,20 +37,20 @@ static const u8 pool[] = { 19, 20, 21, 22, 23,
 #define OFF_NZCV   ((s32)offsetof(CPU, nzcv))
 #define OFF_ICOUNT ((s32)offsetof(CPU, icount))
 
-/* One probe per memory op or fused run. Only misses leave the straight-line
- * path. The helper needs the register homes as they were at the probe. */
+/* A memory miss or taken guard needs the allocator state at the branch.
+ * Only the side path writes the dirty values to their homes. */
 typedef struct {
     const IROp *op;
     u8 *branch;
     const u8 *resume;
     s64 lo;
-    int count;
+    int count, fl;           /* zero count denotes a guard */
     s8 v2h[VREG_N], vv2h[32];
     u8 dirty[VREG_N], vdirty[32];
-} MemoryExit;
+} DeferredExit;
 
 typedef struct BE {
-    MemoryExit *next_exit;
+    DeferredExit *next_exit;
     Emit *e;
     JitEnv *env;
     JBlock *b;
@@ -611,12 +611,13 @@ static void second_way(Emit *e, u8 *miss, int write) {
     ei(e, 0xb4000000u | (((u32)(delta >> 2) & 0x7ffffu) << 5)); /* cbz x0, access */
 }
 
-static void defer_memory(BE *be, u8 *branch, const IROp *op, int count, s64 lo) {
-    MemoryExit *m = be->next_exit++;
+static void defer_exit(BE *be, u8 *branch, const IROp *op, int count, s64 lo) {
+    DeferredExit *m = be->next_exit++;
     m->branch = branch;
     m->resume = be->e->rx;
     m->op = op;
     m->count = count;
+    m->fl = be->fl;
     m->lo = lo;
     memcpy(m->v2h, be->v2h, sizeof m->v2h);
     memcpy(m->dirty, be->dirty, sizeof m->dirty);
@@ -691,7 +692,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
         u32 op = enc_ldstr(szl & 3, !is_st, (unsigned)hv, 2, 1);
         ei(e, op | 0x04000000u | (szl == 4 ? 0x00800000u : 0));
     }
-    defer_memory(be, miss, o, 1, (s64)o->imm);
+    defer_exit(be, miss, o, 1, (s64)o->imm);
 
     /* ---- merge: commit a load to its register ---- */
     if (o->op == IRO_LDV) be->vdirty[MDESC_RT(desc)] = 1;
@@ -772,7 +773,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
             if (sign) ei(e, enc_sbfm(is64, rt, rt, 0, (1u << szl) * 8 - 1));
         }
     }
-    defer_memory(be, miss, o, k, lo);
+    defer_exit(be, miss, o, k, lo);
     if (!is_st)
         for (int t = 0; t < k; t++)
             if (hd[t] >= 0) be->dirty[ir->ops[i + t].dst] = 1;
@@ -781,13 +782,21 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
 
 /* Append after the block's exits. x1 still holds the address from the
  * probe. A fused run preserves it across helper calls in program order. */
-static void emit_memory_exit(BE *be, const MemoryExit *m) {
+static void emit_deferred_exit(BE *be, const DeferredExit *m) {
     Emit *e = be->e;
-    second_way(e, m->branch, m->op->op == IRO_ST || m->op->op == IRO_STV);
     memcpy(be->v2h, m->v2h, sizeof m->v2h);
     memcpy(be->dirty, m->dirty, sizeof m->dirty);
     memcpy(be->vv2h, m->vv2h, sizeof m->vv2h);
     memcpy(be->vdirty, m->vdirty, sizeof m->vdirty);
+    if (!m->count) {
+        fwd_here(e, m->branch);
+        be->fl = m->fl;
+        sync_all(be);
+        materialize_flags(be);
+        exit_stub(be, m->op->imm, m->op->icnt);
+        return;
+    }
+    second_way(e, m->branch, m->op->op == IRO_ST || m->op->op == IRO_STV);
     slow_store_dirty(be);
     if (m->count > 1) ei(e, enc_str(3, 1, 27, FUSE_VA_SLOT));
     for (int i = 0; i < m->count; ++i) {
@@ -1890,7 +1899,7 @@ static int emit_op(BE *be, const IRBlock *ir, int i);
 
 int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
     /* ir->n is bounded by IR_MAX_OPS and includes a terminal branch. */
-    MemoryExit exits[ir->n];
+    DeferredExit exits[ir->n];
     BE be;
     memset(&be, 0, sizeof be);
     be.next_exit = exits;
@@ -1918,10 +1927,10 @@ int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBl
     fwd_here(slow, cold);
     guest_address(&be, 16, b->pc);
     b_to(slow, env->save_pc_rx);
-    for (MemoryExit *m = exits; m != be.next_exit && !be.e->overflow; ++m) {
+    for (DeferredExit *m = exits; m != be.next_exit && !be.e->overflow; ++m) {
         if (slow->rw_end - slow->rw < JIT_EXIT_RESERVE)
             be.e = e;
-        emit_memory_exit(&be, m);
+        emit_deferred_exit(&be, m);
     }
     return e->overflow || slow->overflow ? -1 : 0;
 }
@@ -2221,6 +2230,11 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             exit_stub(be, o->imm, o->icnt);
             break;
         case IRO_BCOND: {
+            if (o->aux) {
+                flags_to_host(be);
+                defer_exit(be, bcond_fwd(e, o->cc & 15), o, 0, 0);
+                break;
+            }
             sync_all(be);
             flags_to_host(be);
             materialize_flags(be);                /* mrs+str keeps NZCV */
@@ -2232,6 +2246,12 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             return 2;
         }
         case IRO_CBZ: case IRO_CBNZ: {
+            if (o->aux) {
+                int h = ra_use(be, o->a);
+                u8 *guard = o->op == IRO_CBZ ? cbz_fwd(e, w, h) : cbnz_fwd(e, w, h);
+                defer_exit(be, guard, o, 0, 0);
+                break;
+            }
             sync_all(be);
             materialize_flags(be);
             int ha = ra_use(be, o->a);
@@ -2244,6 +2264,15 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             return 2;
         }
         case IRO_TBZ: case IRO_TBNZ: {
+            if (o->aux) {
+                /* TBZ has only a 32 KiB range. Use UBFX + CBZ to reach the
+                 * same cold area as the other guards without changing NZCV. */
+                int h = ra_use(be, o->a);
+                ei(e, enc_ubfm(1, 16, h, o->cc, o->cc));
+                u8 *guard = o->op == IRO_TBZ ? cbz_fwd(e, 0, 16) : cbnz_fwd(e, 0, 16);
+                defer_exit(be, guard, o, 0, 0);
+                break;
+            }
             sync_all(be);
             materialize_flags(be);
             int ha = ra_use(be, o->a);

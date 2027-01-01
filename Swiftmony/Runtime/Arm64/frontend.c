@@ -1630,6 +1630,7 @@ static int op_reads_flags(const IROp *o) {
         case IRO_CSEL: case IRO_CSINC: case IRO_CSINV: case IRO_CSNEG:
         case IRO_CCMPR: case IRO_CCMNR: case IRO_CCMPI: case IRO_CCMNI:
         case IRO_BCOND:
+        case IRO_CBZ: case IRO_CBNZ: case IRO_TBZ: case IRO_TBNZ:
         case IRO_ADC: case IRO_ADCS: case IRO_SBC: case IRO_SBCS:
             return 1;
         case IRO_VOP:
@@ -1706,10 +1707,11 @@ int jit_mem_run_len(const IRBlock *ir, int i) {
     return k;
 }
 
-u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache, u32 max_insns) {
+u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
+                 u32 max_insns, const u32 *targets, const BranchHistory *history) {
     ir->n = 0;
     ir->ninsns = 0;
-    u32 guest_n = 0;
+    u32 guest_n = 0, guards = 0;
     u64 p = pc;
     if (max_insns == 0 || max_insns > JIT_MAX_BLOCK_INSNS)
         max_insns = JIT_MAX_BLOCK_INSNS;
@@ -1722,10 +1724,24 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache, u32 max_insn
             ir_put(ir, IRO_JMP, 0, 0, 0, 0, 0, p + 4, 0);
             break;
         }
+        int first = ir->n;
         int r = fe_insn(ir, pd_lookup(cache, insn), p);
         guest_n++;
         p += 4;
-        if (r == FE_END) break;
+        if (r == FE_END) {
+            /* Keep the fallthrough of short forward guards in registers.
+             * Stop at loops, existing entries and the original page limit. */
+            IROp *branch = ir->ops + first;
+            unsigned slot = (p & (GUEST_PAGE_SIZE - 1)) / 4;
+            if (guards == 2 || guest_n >= 12 || ir->n != first + 2 ||
+                branch->op < IRO_BCOND || branch->op > IRO_TBNZ || branch->imm <= p ||
+                !slot || (targets && targets[slot]) || guest_n >= max_insns ||
+                !(history->fallthrough[(slot - 1) / 64] & (1ULL << ((slot - 1) % 64))))
+                break;
+            ++guards;
+            branch->aux = 1;
+            --ir->n;  /* remove the paired JMP */
+        }
         /* Stop while ops[] still holds a worst-case instruction AND the
          * IRO_JMP appended just below. */
         if (guest_n >= max_insns ||

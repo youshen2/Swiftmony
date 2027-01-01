@@ -99,9 +99,11 @@ enum {
     /* control flow (terminal ops; a block's IR always ends with one or two
      * of these). Chainable exits carry the successor guest pc in imm. */
     IRO_JMP,                /* imm = target pc (chainable exit) */
-    IRO_BCOND,              /* cc, imm = taken pc; must be followed by JMP */
-    IRO_CBZ, IRO_CBNZ,      /* a, w, imm = taken pc; followed by JMP */
-    IRO_TBZ, IRO_TBNZ,      /* a, cc = bit, imm = taken pc; followed by JMP */
+    /* Conditional branches have a paired fallthrough JMP unless aux is
+     * set. In that case the following instructions continue the block. */
+    IRO_BCOND,              /* cc, imm = taken pc */
+    IRO_CBZ, IRO_CBNZ,      /* a, w, imm = taken pc */
+    IRO_TBZ, IRO_TBNZ,      /* a, cc = bit, imm = taken pc */
     IRO_JMPIND,             /* a = target reg: c->pc = a, jcache probe */
     IRO_SVC,                /* imm = next pc, aux = SVC instruction */
 
@@ -426,8 +428,9 @@ typedef struct IRBlock {
     u8   fpmode;
 } IRBlock;
 
-/* Translate at most max_insns from this page, stopping at a branch or page end. */
-u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache, u32 max_insns);
+/* Translate at most max_insns from this page, stopping at a terminal or page end. */
+u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
+                 u32 max_insns, const u32 *targets, const BranchHistory *history);
 
 /* Length (>= 1) of the fusable memory-op run starting at op i: consecutive
  * integer LD or ST ops off the same unclobbered base with constant offsets
