@@ -54,7 +54,8 @@ std::string *attribute(Process &p, const std::string &entry) {
 const std::string initialMounts =
     "rootfs / rootfs rw 0 0\nsystem /system erofs ro 0 0\nvendor /vendor erofs ro 0 0\n"
     "sys_prod /sys_prod erofs ro 0 0\nchip_prod /chip_prod erofs ro 0 0\ncust /cust erofs ro 0 0\n"
-    "proc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /dev tmpfs rw 0 0\ntmpfs /data tmpfs rw 0 0\n";
+    "proc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /dev tmpfs rw 0 0\n"
+    "/dev/block/by-name/userdata /data tmpfs rw,usrquota,grpquota,prjquota 0 0\n";
 } // namespace
 
 File Process::procFile(const std::string &path, bool follow) {

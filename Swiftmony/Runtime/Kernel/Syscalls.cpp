@@ -1278,34 +1278,8 @@ s64 Process::syscall() {
         return interfaceStats();
     case 166:
         return std::exchange(mask, (u32)x[0] & 0777);
-    case 60: {
-        // Q_GETQUOTA reports space in bytes and counts each inode once.
-        unsigned type = x[0] & 255;
-        if (((u32)x[0] >> 8) != 0x800007 || type > 2)
-            return -95;
-        if (stringAt(x[1]) != "/dev/block/by-name/userdata")
-            return -19;
-        u32 id = (u32)x[2];
-        bool ownGroup = id == (u32)gid || std::find(groups.begin(), groups.end(), (int)id) != groups.end();
-        if (uid && label != "u:r:storage_daemon:s0" && !(capabilities[0] & (1u << 21)) &&
-            !(type == 0 && id == (u32)uid) && !(type == 1 && ownGroup))
-            return -1;
-        u64 quota[9] = {};
-        std::set<u64> counted;
-        for (auto it = scratch->nodes.lower_bound("/data/");
-             it != scratch->nodes.end() && it->first.starts_with("/data/"); ++it) {
-            auto &e = *it->second;
-            if ((type == 0 ? e.uid : type == 1 ? e.gid : e.project) != id ||
-                (e.links > 1 && !counted.insert(e.id).second))
-                continue;
-            if (e.data)
-                quota[2] += up(e.data->length);
-            ++quota[5];
-        }
-        quota[8] = 0x0a; // QIF_SPACE | QIF_INODES
-        put(x[3], quota, sizeof quota);
-        return 0;
-    }
+    case 60:
+        return quotaCall();
     case 43:
     case 44: {
         auto descriptor = table->get((int)x[0]);

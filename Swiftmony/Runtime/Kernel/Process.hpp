@@ -51,6 +51,7 @@ struct Process : Machine {
     int addFile(GuestHandle file, int flags = 0, int first = 0);
     u64 peakRSS() const { return std::max<u64>(group->maxRSS, vm->modified.size() * 4); }
     s64 resourceCall();
+    s64 quotaCall();
     void putUsage(u64 destination, u64 duration, u64 rss);
     u64 affinity = Processor::online;
     unsigned processor() const { return Processor::select(tid, affinity); }

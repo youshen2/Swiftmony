@@ -51,13 +51,25 @@ static void storageQuota(const char *firmware) {
     assert(Guest::call(p, 55, fd, 501, 502) == 0);
     assert(Guest::call(p, 37, -100, a, -100, b) == 0);
     constexpr u64 out = Guest::buffer + 256;
+    auto mounts = Guest::call(p, 56, -100, g.text("/proc/mounts", 192));
+    auto count = Guest::call(p, 63, mounts, out, 1024);
+    assert(count > 0);
+    std::string_view table((const char *)p.pointer(out, Read), count);
+    assert(table.find("/dev/block/by-name/userdata /data ") != table.npos);
     assert(Guest::call(p, 79, -100, dev, out) == 0 && S_ISBLK(p.get<u32>(out + 16)));
     assert(Guest::call(p, 44, fd, out) == 0 && p.get<u64>(out + 16) - p.get<u64>(out + 32) == 2);
     assert(Guest::call(p, 60, 0x80000700, dev, 501, out) == 0);
     assert(p.get<u64>(out + 16) == 8192 && p.get<u64>(out + 40) == 1);
     assert(Guest::call(p, 60, 0x80000701, dev, 502, out) == 0 && p.get<u32>(out + 64) == 10);
+    auto first = Guest::call(p, 56, -100, g.text("/data/another", 192), 66, 0600);
+    assert(Guest::call(p, 55, first, 777, 777) == 0);
+    assert(Guest::call(p, 60, 0x80000900, dev, 500, out) == 0 && p.get<u32>(out + 68) == 501);
+    assert(p.get<u64>(out + 16) == 8192 && p.get<u64>(out + 40) == 1);
+    assert(Guest::call(p, 60, 0x80000900, dev, 777, out) == 0 && p.get<u32>(out + 68) == 777);
+    assert(Guest::call(p, 60, 0x80000900, dev, 778, out) == -3);
     p.uid = 500;
     p.capabilities[0] = 0;
+    assert(Guest::call(p, 60, 0x80000900, dev, 500, out) == -1);
     assert(Guest::call(p, 60, 0x80000700, dev, 501, out) == -1);
 }
 

@@ -17,6 +17,54 @@ int Process::addFile(GuestHandle file, int flags, int first) {
     return fd;
 }
 
+// StorageDaemon discovers the userdata block device via /proc/mounts and
+// enumerates owners using Q_GETNEXTQUOTA. The ID occupies the last four
+// bytes of if_nextdqblk, which are padding in the single-owner if_dqblk.
+s64 Process::quotaCall() {
+    auto x = cpu.x;
+    const u32 command = (u32)x[0] >> 8, type = x[0] & 255, id = (u32)x[2];
+    const bool next = command == 0x800009;
+    if ((!next && command != 0x800007) || type > 2)
+        return -95;
+    if (stringAt(x[1]) != "/dev/block/by-name/userdata")
+        return -19;
+    if (uid && label != "u:r:storage_daemon:s0" && !(capabilities[0] & (1u << 21))) {
+        bool ownGroup = id == (u32)gid || std::find(groups.begin(), groups.end(), (int)id) != groups.end();
+        if (next || (!(type == 0 && id == (u32)uid) && !(type == 1 && ownGroup)))
+            return -1;
+    }
+    struct Quota {
+        u64 blockHard, blockSoft, space, inodeHard, inodeSoft, inodes, blockTime, inodeTime;
+        u32 valid, owner;
+    } quota{};
+    static_assert(sizeof(Quota) == 72);
+    std::set<u64> counted;
+    for (auto it = scratch->nodes.lower_bound("/data/");
+         it != scratch->nodes.end() && it->first.starts_with("/data/"); ++it) {
+        auto &e = *it->second;
+        u32 owner = type == 0 ? e.uid : type == 1 ? e.gid : e.project;
+        if (next) {
+            if (owner < id || (quota.inodes && owner > quota.owner))
+                continue;
+            if (owner != quota.owner) {
+                quota.owner = owner;
+                quota.space = quota.inodes = 0;
+            }
+        } else if (owner != id)
+            continue;
+        if (e.links > 1 && !counted.insert(e.id).second)
+            continue;
+        if (e.data)
+            quota.space += up(e.data->length);
+        ++quota.inodes;
+    }
+    if (next && !quota.inodes)
+        return -3;
+    quota.valid = 0x0a; // QIF_SPACE | QIF_INODES
+    put(x[3], &quota, sizeof quota);
+    return 0;
+}
+
 // AArch64 rusage has two timevals followed by fourteen longs. Guest CPU
 // time is measured in retired instructions, excluding time in host services.
 void Process::putUsage(u64 destination, u64 duration, u64 rss) {
