@@ -635,7 +635,7 @@ static std::deque<std::string> components(const std::string &path) {
 }
 
 // Symlinks are interpreted inside the volume only. A guest path is never handed to Darwin.
-File Volume::lookup(const std::string &path, bool follow) {
+std::optional<File> Volume::find(const std::string &path, bool follow) {
     auto todo = components(path);
     struct Level {
         std::string path;
@@ -658,20 +658,21 @@ File Volume::lookup(const std::string &path, bool follow) {
         if (stack.empty() && aliases.count(name)) {
             target = aliases.at(name);
             if (!follow && todo.empty())
-                return {current.path, S_IFLNK | 0777, target.size(),
-                        [target] { return File::Bytes(target.begin(), target.end()); }};
+                return File{current.path, S_IFLNK | 0777, target.size(),
+                            [target] { return File::Bytes(target.begin(), target.end()); }};
         } else {
             if (stack.empty()) {
-                if (!partitions.count(name))
-                    throw std::system_error(ENOENT, std::generic_category(), path);
-                current.part = partitions.at(name);
+                auto part = partitions.find(name);
+                if (part == partitions.end())
+                    return std::nullopt;
+                current.part = part->second;
                 current.id = current.part->root;
             } else {
                 current.part = stack.back().part;
                 const auto &index = current.part->contents(stack.back().id);
                 auto it = index.find(name);
                 if (it == index.end())
-                    throw std::system_error(ENOENT, std::generic_category(), path);
+                    return std::nullopt;
                 current.id = it->second;
             }
             Node n = current.part->describe(current.id);
@@ -681,7 +682,8 @@ File Volume::lookup(const std::string &path, bool follow) {
                 auto b = current.part->bytes(n);
                 target.assign(b.begin(), b.end());
             } else if (todo.empty()) {
-                return {current.path, n.mode, n.size, [part = current.part, n] { return part->bytes(n); }};
+                return File{current.path, n.mode, n.size,
+                            [part = current.part, n] { return part->bytes(n); }};
             } else {
                 if (!S_ISDIR(n.mode))
                     throw std::system_error(ENOTDIR, std::generic_category());
@@ -697,8 +699,13 @@ File Volume::lookup(const std::string &path, bool follow) {
         todo.insert(todo.begin(), words.begin(), words.end());
     }
     if (!stack.empty())
-        return lookup(stack.back().path);
-    return {"/", S_IFDIR | 0755, 0, {}};
+        return find(stack.back().path);
+    return File{"/", S_IFDIR | 0755, 0, {}};
+}
+File Volume::lookup(const std::string &path, bool follow) {
+    if (auto file = find(path, follow))
+        return std::move(*file);
+    throw std::system_error(ENOENT, std::generic_category(), path);
 }
 
 std::vector<File> Volume::list(const std::string &path) {

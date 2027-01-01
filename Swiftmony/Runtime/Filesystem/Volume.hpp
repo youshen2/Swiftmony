@@ -3,6 +3,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,7 @@ struct File {
 
 struct Volume {
     explicit Volume(const std::string &directory);
+    std::optional<File> find(const std::string &path, bool follow = true);
     File lookup(const std::string &path, bool follow = true);
     std::vector<File> list(const std::string &path);
 

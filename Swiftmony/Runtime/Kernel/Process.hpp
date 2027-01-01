@@ -152,6 +152,7 @@ struct Process : Machine {
     std::string resolve(int base, u64 arg, bool follow = false, std::string *visible = nullptr);
     std::string translate(const std::string &path, bool follow, std::string *visible = nullptr,
                           int depth = 0);
+    std::optional<File> findFile(const std::string &path, bool follow = true);
     File openFile(const std::string &path, bool follow = true);
     s64 syscall();
     s64 memoryCall();

@@ -41,6 +41,14 @@ std::string Process::resolve(int base, u64 arg, bool follow, std::string *visibl
 }
 
 File Process::openFile(const std::string &path, bool follow) {
+    if (auto file = findFile(path, follow))
+        return std::move(*file);
+    throw std::system_error(ENOENT, std::generic_category(), path);
+}
+
+// The dynamic linker probes many absent library paths. Keep an ordinary
+// miss off the host exception path while still surfacing image I/O errors.
+std::optional<File> Process::findFile(const std::string &path, bool follow) {
     auto text = [&](const std::string &s, u32 mode = S_IFREG | 0444) {
         return File{path, mode, s.size(), [s] { return File::Bytes(s.begin(), s.end()); }};
     };
@@ -78,10 +86,10 @@ File Process::openFile(const std::string &path, bool follow) {
             R"({"jobs":[{"name":"pre-init","cmds":["export PATH /bin:/usr/bin:/system/bin:/vendor/bin"]}]})");
     if (auto it = scratch->nodes.find(path); it != scratch->nodes.end()) {
         if (follow && S_ISLNK(it->second->mode))
-            return openFile(translate(path, true));
+            return findFile(translate(path, true));
         return it->second->file(path);
     }
-    return volume.lookup(path, follow);
+    return volume.find(path, follow);
 }
 
 int Process::closeFile(int fd) {
@@ -418,8 +426,12 @@ s64 Process::filesCall() {
         if (empty && fd != -100 && !handle)
             return -9;
         bool byFd = empty && fd != -100;
-        auto file = byFd ? handle->file : openFile(empty ? translate(directories->cwd, true)
-                                                         : resolve(fd, x[1], follow), follow);
+        auto target = byFd ? std::optional{handle->file}
+                           : findFile(empty ? translate(directories->cwd, true) : resolve(fd, x[1], follow),
+                                      follow);
+        if (!target)
+            return -2;
+        auto &file = *target;
         if (!mode || S_ISLNK(file.mode))
             return 0;
         auto node = byFd ? handle->inode : scratch->inode(file.path);
@@ -474,7 +486,10 @@ s64 Process::filesCall() {
             if (!rc)
                 notify(path, S_IFREG, 0x100);
         }
-        auto f = openFile(path, follow);
+        auto target = findFile(path, follow);
+        if (!target)
+            return -2;
+        auto &f = *target;
         if (S_ISDIR(f.mode) && (flags & (3 | 64 | 512)))
             return -21;
         if (S_ISLNK(f.mode) && !(flags & 0x200000))
@@ -536,10 +551,12 @@ s64 Process::filesCall() {
         return open(std::move(f), (int)flags);
     }
     if (nr == 78) {
-        auto f = handle && !get<char>(x[1]) ? handle->file : openFile(resolve(fd, x[1]), false);
-        if (!S_ISLNK(f.mode) || !x[3])
+        auto f = handle && !get<char>(x[1]) ? std::optional{handle->file} : findFile(resolve(fd, x[1]), false);
+        if (!f)
+            return -2;
+        if (!S_ISLNK(f->mode) || !x[3])
             return -22;
-        auto b = f.read();
+        auto b = f->read();
         u64 n = std::min<u64>(b.size(), x[3]);
         put(x[2], b.data(), n);
         return n;
@@ -573,9 +590,13 @@ s64 Process::filesCall() {
         File f;
         auto flags = x[nr == 291 ? 2 : 3];
         bool byFd = nr == 80 || ((flags & 0x1000) && !get<char>(x[1]));
-        if (!byFd)
-            f = openFile(resolve(fd, x[1], !(flags & 0x100)), !(flags & 0x100));
-        else if (handle) {
+        if (!byFd) {
+            bool follow = !(flags & 0x100);
+            auto target = findFile(resolve(fd, x[1], follow), follow);
+            if (!target)
+                return -2;
+            f = std::move(*target);
+        } else if (handle) {
             auto &desc = *handle;
             f = desc.file;
             if (desc.inode && desc.inode->data)

@@ -116,6 +116,11 @@ static void accessChecks(const char *firmware) {
     assert(Guest::call(p, 439, root, file, 0, 0x8000) == -22);
     assert(Guest::call(p, 48, 500, file) == -9 && Guest::call(p, 48, fd, file) == -20);
     assert(Guest::call(p, 439, fd, g.text("", 256), 0, 0x1000) == 0);
+    auto absent = g.text("/system/bin/swiftmony-missing", 320);
+    assert(Guest::call(p, 56, -100, absent) == -2);
+    assert(Guest::call(p, 78, -100, absent, Guest::buffer + 512, 32) == -2);
+    assert(Guest::call(p, 79, -100, absent, Guest::buffer + 512) == -2);
+    assert(Guest::call(p, 48, -100, g.text("/system/bin/init/child", 320)) == -20);
     p.uid = 100;
     assert(Guest::call(p, 48, root, file, 4) == -13);
 }
