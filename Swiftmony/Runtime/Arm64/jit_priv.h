@@ -9,6 +9,8 @@
 #define GUEST_PAGE_SIZE 4096
 #define JIT_MAX_BLOCK_INSNS 48
 #define JIT_SEGMENT_BYTES (8u << 20)
+/* Maximum helper sequence for one fused run including both register files. */
+#define JIT_EXIT_RESERVE 2048
 
 /* A guest can only branch to an entry published after an execute check.
  * A page table is stable in memory, its ticket changes on reuse. */
@@ -55,7 +57,7 @@ typedef struct Emit {
 
 struct IRBlock;
 void be_emit_thunks(Emit *e, JitEnv *env);
-int be_emit_block(Emit *e, JitEnv *env, JBlock *b, const struct IRBlock *ir);
+int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBlock *ir);
 int be_vop_ok(unsigned vclass, u32 insn);
 
 /* Memory-access descriptor bit layout (shared by frontend, backends, jit.c). */

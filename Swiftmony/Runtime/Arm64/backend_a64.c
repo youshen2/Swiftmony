@@ -1888,7 +1888,7 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
 
 static int emit_op(BE *be, const IRBlock *ir, int i);
 
-int be_emit_block(Emit *e, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
+int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
     /* ir->n is bounded by IR_MAX_OPS and includes a terminal branch. */
     MemoryExit exits[ir->n];
     BE be;
@@ -1911,12 +1911,19 @@ int be_emit_block(Emit *e, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
         i += emit_op(&be, ir, i);
 
     if (e->overflow) return -1;
-    fwd_here(e, cold);
+    /* Pack adjacent fast paths together. A miss emits at most eight
+     * helper calls plus the register file save and restore. Finish large
+     * blocks inline when the nearby cold area runs low. */
+    be.e = slow;
+    fwd_here(slow, cold);
     guest_address(&be, 16, b->pc);
-    b_to(e, env->save_pc_rx);
-    for (MemoryExit *m = exits; m != be.next_exit && !e->overflow; ++m)
+    b_to(slow, env->save_pc_rx);
+    for (MemoryExit *m = exits; m != be.next_exit && !be.e->overflow; ++m) {
+        if (slow->rw_end - slow->rw < JIT_EXIT_RESERVE)
+            be.e = e;
         emit_memory_exit(&be, m);
-    return e->overflow ? -1 : 0;
+    }
+    return e->overflow || slow->overflow ? -1 : 0;
 }
 
 static void emit_call1(BE *be, const IROp *o) {

@@ -110,7 +110,7 @@ u32 jit_stv(CPU *c, u64 va, u64 pc, u32 desc) {
 // writer is the thread compiling this cache. All emitted control transfers
 // target checked block entries, the common return thunk, or runtime helpers.
 struct Emission {
-    Emit cursor;
+    Emit cursor, slow;
     JitEnv *env;
     JBlock block;
     const IRBlock *ir;
@@ -123,7 +123,7 @@ int generate(void *argument) noexcept {
     auto &job = *pending;
     pending = nullptr;
     if (job.ir)
-        return be_emit_block(&job.cursor, job.env, &job.block, job.ir);
+        return be_emit_block(&job.cursor, &job.slow, job.env, &job.block, job.ir);
     be_emit_thunks(&job.cursor, job.env);
     return job.cursor.overflow ? -1 : 0;
 }
@@ -135,6 +135,10 @@ struct NativeBlocks::Cache {
     // Every segment branches directly to the thunks at the mapping's start.
     static_assert(capacity <= (1u << 27), "AArch64 B displacement exceeds 128 MiB");
     static constexpr size_t reserve = 32 << 10;
+    static constexpr size_t coldSize = 64 << 10;
+    // Both CBNZ and B.cond can reach a target up to 1 MiB behind them.
+    static constexpr size_t reach = (1 << 20) - reserve;
+    Emit cold{};
     struct Page {
         u64 identity = 0, ticket = 0;
         // Offset zero belongs to the entry thunk and denotes a cold slot.
@@ -191,7 +195,7 @@ struct NativeBlocks::Cache {
 
     const u8 *emit(const IRBlock *block, u64 pc, const u32 *targets = nullptr) {
         if (__builtin_available(iOS 17.4, macOS 11.4, *)) {
-            Emission job{{next, next, next + reserve, 0}, &env, {pc, next, targets}, block};
+            Emission job{{next, next, next + reserve, 0}, cold, &env, {pc, next, targets}, block};
             pending = &job;
             int result = pthread_jit_write_with_callback_np(generate, nullptr);
             pending = nullptr;
@@ -199,6 +203,10 @@ struct NativeBlocks::Cache {
                 auto entry = next;
                 next = job.cursor.rw;
                 sys_icache_invalidate(entry, next - entry);
+                if (block) {
+                    sys_icache_invalidate(cold.rw, job.slow.rw - cold.rw);
+                    cold = job.slow;
+                }
                 return entry;
             }
         }
@@ -226,6 +234,7 @@ struct NativeBlocks::Cache {
                 *slot = 0;
         slots.clear();
         next = segment ? memory + segment * segmentSize : start;
+        cold = {};
     }
 
     const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm, PDEnt *decoded) {
@@ -242,8 +251,12 @@ struct NativeBlocks::Cache {
             auto &heat = sample.heat[index];
             if (heat >= 6 || ++heat < 6)
                 return nullptr;
-            if (memory + (segment + 1) * segmentSize - next < reserve)
+            if (memory + (segment + 1) * segmentSize - next < reserve + coldSize)
                 advance();
+            if (!cold.rw || cold.rw_end - cold.rw < JIT_EXIT_RESERVE || next - cold.rw > reach) {
+                cold = {next, next, next + coldSize, 0};
+                next += coldSize;
+            }
             jit_fe_block(code, pc, &ir, decoded, JIT_MAX_BLOCK_INSNS);
             auto entry = emit(&ir, pc, page ? page->entries.data() : nullptr);
             if (!entry)
