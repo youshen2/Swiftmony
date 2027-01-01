@@ -68,6 +68,31 @@ static void translations(const char *firmware) {
     assert(!p.pointer(a, Read) && p.pointer(b, Write));
 }
 
+static void executableImages(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr u64 pc = 0x20000;
+    // Different libraries reuse the same address across exec and unmap.
+    for (u32 value : {17, 42}) {
+        u32 code[] = {0x52800009u | (value << 5), 0xd4000001u}; // mov w9, #value; svc #0
+        File::Bytes bytes(pageSize);
+        memcpy(bytes.data(), code, sizeof code);
+        auto image = std::make_shared<Storage>(std::move(bytes), true);
+        p.vm->install(pc, {pc + pageSize, Read | Execute, false, image, 0, "/system/test"});
+        auto &slot = p.vm->executable[(pc >> 12) % p.vm->executable.size()];
+        assert(!slot.targets);
+        for (int i = 0; i < 16; ++i) {
+            p.cpu.pc = pc;
+            p.cpu.x[8] = 124; // sched_yield
+            p.cpu.x[9] = 0;
+            p.runSlice();
+            assert(p.cpu.x[9] == value && p.cpu.pc == pc + sizeof code);
+        }
+        if (g.kernel.nativeBlocks.enabled())
+            assert(slot.targets && slot.targets[0]);
+    }
+}
+
 static void scheduling(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -158,6 +183,7 @@ int main(int argc, char **argv) {
     resources(argv[1]);
     sharedPages(argv[1]);
     translations(argv[1]);
+    executableImages(argv[1]);
     scheduling(argv[1]);
     threadQoS(argv[1]);
     keyringIds(argv[1]);

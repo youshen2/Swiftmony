@@ -122,22 +122,34 @@ struct NativeBlocks::Cache {
     struct Page {
         u64 identity = 0, base = 0, ticket = 0;
         std::array<const u8 *, pageSize / 4> entries{};
-        std::array<u8, pageSize / 4> heat{};
     };
     // Keep two ways per slot so shared libraries and Ark code mapped at
     // different guest addresses do not continuously evict one another.
     struct Pair {
         std::unique_ptr<Page> recent, other;
-        Page &select(u64 identity, u64 base) {
-            if (!recent || recent->identity != identity || recent->base != base) {
-                recent.swap(other);
-                if (!recent)
-                    recent = std::make_unique<Page>();
-            }
+        Page *find(u64 identity, u64 base) {
+            if (recent && recent->identity == identity && recent->base == base)
+                return recent.get();
+            if (!other || other->identity != identity || other->base != base)
+                return nullptr;
+            recent.swap(other);
+            return recent.get();
+        }
+        Page &acquire() {
+            recent.swap(other);
+            if (!recent)
+                recent = std::make_unique<Page>();
             return *recent;
         }
     };
     std::array<Pair, 2048> pages;
+    // Probe cold code without evicting a compiled page. These counters only
+    // guide compilation. Executable entries always match both image and PC.
+    struct Samples {
+        u64 hash = 0;
+        std::array<u8, pageSize / 4> heat{};
+    };
+    std::array<Samples, 4096> samples{};
     JitEnv env{};
     IRBlock ir{};
     u8 *memory, *start, *next;
@@ -184,20 +196,30 @@ struct NativeBlocks::Cache {
         }
         u64 base = down(pc);
         u64 hash = (imagePage + (base >> 12) * 0x9e3779b97f4a7c15ULL) * 0xbf58476d1ce4e5b9ULL;
-        auto &page = pages[hash >> 53].select(imagePage, base);
-        if (page.identity != imagePage || page.base != base || !page.ticket) {
-            page = {imagePage, base, ++ticket};
-        }
-        env.targets = page.entries.data();
+        auto &pair = pages[hash >> 53];
+        auto *page = pair.find(imagePage, base);
         auto index = (pc - base) / 4;
-        auto &entry = page.entries[index];
-        if (!entry && page.heat[index] < 6 && ++page.heat[index] == 6) {
+        auto entry = page && page->ticket ? page->entries[index] : nullptr;
+        if (!entry) {
+            auto &sample = samples[hash >> 52];
+            if (sample.hash != hash)
+                sample = {hash};
+            auto &heat = sample.heat[index];
+            if (heat >= 6 || ++heat < 6)
+                return nullptr;
             jit_fe_block(code, pc, &ir, JIT_MAX_BLOCK_INSNS);
             entry = emit(&ir, pc);
+            if (!entry)
+                return nullptr;
+            heat = 0;
+            if (!page)
+                page = &pair.acquire();
+            if (page->identity != imagePage || page->base != base || !page->ticket)
+                *page = {imagePage, base, ++ticket};
+            page->entries[index] = entry;
         }
-        if (entry)
-            vm.executable[(base >> 12) % vm.executable.size()] = {base, page.ticket, &page.ticket,
-                                                                  env.targets};
+        env.targets = page->entries.data();
+        vm.executable[(base >> 12) % vm.executable.size()] = {base, page->ticket, &page->ticket, env.targets};
         return entry;
     }
 };
