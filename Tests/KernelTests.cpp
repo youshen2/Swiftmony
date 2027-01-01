@@ -242,6 +242,41 @@ static void chainedPages(const char *firmware) {
     }
 }
 
+static void eventWaits(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto &other = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x500 | 17)); // CLONE_VM | CLONE_FILES
+    auto set = Guest::call(p, 20);
+    auto counter = Guest::call(p, 19);
+    auto timer = Guest::call(p, 85, 1);
+    constexpr auto addr = Guest::buffer;
+    u64 mask[] = {1, 42}, alarm[] = {0, 0, 0, 1000000};
+    p.put(addr, mask, sizeof mask);
+    p.put(addr + 64, alarm, sizeof alarm);
+    assert(Guest::call(p, 21, set, 1, counter, addr) == 0);
+    Guest::call(p, 22, set, addr + 32, 1, -1);
+    assert(Guest::call(other, 86, timer, 0, addr + 64) == 0);
+    assert(p.wait == Process::Wait::IO && p.waitRevision == p.waitToken());
+    assert(Guest::call(other, 64, counter, addr, 8) == 8 && p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.cpu.x[0] == 1 && p.get<u64>(addr + 40) == 42);
+    assert(Guest::call(other, 63, counter, addr + 32, 8) == 8);
+    Guest::call(p, 22, set, addr + 32, 1, -1);
+    assert(Guest::call(other, 21, set, 1, timer, addr) == 0 && p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.wakeTime == p.now() + 1000000);
+    assert(Guest::call(other, 86, timer, 0, addr + 64) == 0 && p.waitRevision != p.waitToken());
+    p.dispatch();
+    g.kernel.elapsed += 1000000;
+    p.dispatch();
+    assert(p.wait == Process::Wait::None && p.cpu.x[0] == 1);
+    assert(Guest::call(other, 63, timer, addr + 32, 8) == 8);
+    Guest::call(p, 22, set, addr + 32, 1, -1);
+    assert(Guest::call(other, 57, set) == 0 && p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert((s64)p.cpu.x[0] == -9);
+}
+
 static void binderWaits(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -415,6 +450,7 @@ int main(int argc, char **argv) {
     mappedResize(argv[1]);
     executableImages(argv[1]);
     chainedPages(argv[1]);
+    eventWaits(argv[1]);
     binderWaits(argv[1]);
     syscallFilters(argv[1]);
     scheduling(argv[1]);

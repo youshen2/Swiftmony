@@ -36,6 +36,8 @@ Process *Kernel::find(int pid) {
 }
 
 void Process::finishWait(s64 result) {
+    if (wait == Wait::IO)
+        eventSources.clear();
     if (wait == Wait::Binder)
         binderReader.thread->sleeping = false;
     if (wait == Wait::Futex && !piOwner)
@@ -53,6 +55,8 @@ void Process::finishWait(s64 result) {
 }
 
 void Process::dispatch() {
+    if (wait == Wait::IO)
+        eventSources.clear();
     if (wait == Wait::Binder)
         binderReader.thread->sleeping = false;
     wait = Wait::None;

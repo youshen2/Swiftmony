@@ -49,6 +49,7 @@ struct Watch {
 };
 struct Events {
     std::map<int, Watch> watches;
+    uint64_t revision = 0;
     uint64_t count = 0, expiry = 0, interval = 0, signalMask = 0;
     bool semaphore = false, wallTimer = false;
     int clock = 0;

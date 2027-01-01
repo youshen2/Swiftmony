@@ -204,7 +204,7 @@ s64 Process::eventCall() {
             e.wallTimer = (x[1] & 1) && Kernel::wallClock(e.clock);
             if (e.expiry && !(x[1] & 1))
                 e.expiry += now();
-            ++kernel->revision;
+            ++e.revision;
         }
         return 0;
     }
@@ -220,6 +220,7 @@ s64 Process::eventCall() {
             if (increment >= ~0ull - e.count)
                 return (h->flags & 0x800) ? -11 : suspend(Wait::IO);
             e.count += increment;
+            ++e.revision;
             return 8;
         }
         if (!(ready(h) & In))
@@ -250,6 +251,7 @@ s64 Process::eventCall() {
             value = e.semaphore ? 1 : e.count;
             e.count -= value;
         }
+        ++e.revision;
         put(x[1], &value, 8);
         return 8;
     }
@@ -275,6 +277,7 @@ s64 Process::eventCall() {
             auto arg = get<EpollEvent>(x[3]);
             e.watches[(int)x[2]] = {watched, arg.mask, 0, arg.data};
         }
+        ++e.revision;
         return 0;
     }
     if ((int)x[2] <= 0)
@@ -302,10 +305,29 @@ s64 Process::eventCall() {
     }
     if (hits || timeout())
         return hits;
+    u64 duration = 0;
     if (nr == 441) {
-        auto ns = x[3] ? get<Time>(x[3]).nanos() : 0;
-        return x[3] && !ns ? 0 : suspend(Wait::IO, ns);
+        if (x[3] && !(duration = get<Time>(x[3]).nanos()))
+            return 0;
+    } else {
+        int ms = (int)x[3];
+        if (!ms)
+            return 0;
+        if (ms > 0)
+            duration = ms * 1000000ull;
     }
-    int ms = (int)x[3];
-    return ms == 0 ? 0 : suspend(Wait::IO, ms > 0 ? ms * 1000000ull : 0);
+    // Include the set itself for EPOLL_CTL changes. Retain only the event
+    // state so the wait cannot prolong the life of a watched descriptor.
+    eventSources.push_back(h->events);
+    for (auto &[_, watch] : e.watches) {
+        if (!watch.events)
+            continue;
+        auto file = watch.handle.lock();
+        if (!file || !file->events || (file->file.path != "eventfd" && file->file.path != "timerfd")) {
+            eventSources.clear();
+            break;
+        }
+        eventSources.push_back(file->events);
+    }
+    return suspend(Wait::IO, duration);
 }

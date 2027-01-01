@@ -38,9 +38,16 @@ struct Process : Machine {
     Wait wait = Wait::None;
     bool pollsBinder = false;
     Binder::Reader binderReader{};
-    // Descriptor closure, signals and ordinary I/O affect either kind of
-    // wait. Only Binder readers and polls that saw Binder need IPC wakeups.
+    std::vector<std::shared_ptr<Events>> eventSources;
     u64 waitToken() const {
+        // A timer or event counter cannot become ready on unrelated I/O.
+        // Timed wakeups and signals are handled separately by the scheduler.
+        if (!eventSources.empty()) {
+            u64 token = table->closed;
+            for (auto &source : eventSources)
+                token += source->revision;
+            return token;
+        }
         return kernel->revision + (pollsBinder || wait == Wait::Binder ? kernel->binderRevision : 0);
     }
     u64 deadline = 0, wakeTime = 0, wallDeadline = 0;
