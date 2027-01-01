@@ -8,7 +8,7 @@ struct StartupView: View {
     @State private var machine: BootDevice?
     @State private var task: Task<Void, Never>?
     @State private var state = SMState()
-    @State private var frame: CGImage?
+    @State private var frame: GuestFrame?
     @State private var message: String?
     @State private var showLog = false
     @State private var showStatus = false
@@ -28,7 +28,7 @@ struct StartupView: View {
             if state.saving || state.restoring {
                 ProgressView(state.saving ? "正在保存系统数据" : "正在载入系统数据")
             } else if let frame, let machine, task != nil, state.hasContent || showBlankDisplay {
-                GuestDisplay(frame: frame, device: machine, showKeyboard: $showKeyboard,
+                GuestDisplay(screen: frame, device: machine, showKeyboard: $showKeyboard,
                              active: phase == .active && !showLog && !showStatus && !confirmStop)
                     .background(.black)
                     .defersSystemGestures(on: immersive ? [.horizontal, .bottom] : [])
@@ -108,14 +108,15 @@ struct StartupView: View {
             var previous = state
             var start = ProcessInfo.processInfo.systemUptime
             while !Task.isCancelled && task != nil && phase == .active {
-                refresh()
+                let watching = (state.hasContent || showBlankDisplay) && !showStatus && !showLog
                 let now = ProcessInfo.processInfo.systemUptime
-                if now - start >= 1 {
+                let sample = now - start >= 1
+                refresh(updateStatus: !watching || sample)
+                if sample {
                     rates = GuestRates(from: previous, to: state, seconds: now - start)
                     previous = state
                     start = now
                 }
-                let watching = (state.hasContent || showBlankDisplay) && !showStatus && !showLog
                 try? await Task.sleep(for: .milliseconds(watching ? 33 : 250))
             }
         }
@@ -288,11 +289,20 @@ struct StartupView: View {
         }
     }
 
-    private func refresh() {
+    private func refresh(updateStatus: Bool = true) {
         guard let machine else { return }
-        let (status, image) = machine.read(after: state.frames)
-        state = status
-        if let image { frame = image }
+        let (status, image) = machine.read(after: frame?.number ?? 0)
+        if updateStatus || status.saving || status.restoring || status.hasContent != state.hasContent {
+            state = status
+        }
+        if let image {
+            if let frame {
+                frame.number = status.frames
+                frame.image = image
+            } else {
+                frame = GuestFrame(image, number: status.frames)
+            }
+        }
     }
 
     private func stop() {

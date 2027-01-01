@@ -1,8 +1,20 @@
 import GameController
 import SwiftUI
 
+// Only the display observes individual frames. Toolbar and status changes
+// follow the slower statistics sample in StartupView.
+@Observable final class GuestFrame {
+    var image: CGImage
+    @ObservationIgnored var number: UInt64
+
+    init(_ image: CGImage, number: UInt64) {
+        self.image = image
+        self.number = number
+    }
+}
+
 struct GuestDisplay: View {
-    let frame: CGImage
+    let screen: GuestFrame
     let device: BootDevice
     @Binding var showKeyboard: Bool
     let active: Bool
@@ -16,6 +28,7 @@ struct GuestDisplay: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let frame = screen.image
             let scale = min(proxy.size.width / CGFloat(frame.width), proxy.size.height / CGFloat(frame.height))
             let size = CGSize(width: CGFloat(frame.width) * scale, height: CGFloat(frame.height) * scale)
             Image(decorative: frame, scale: 1)
