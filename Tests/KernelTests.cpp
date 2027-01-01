@@ -125,7 +125,9 @@ static void executableImages(const char *firmware) {
         u32 code[] = {0x1000000a, 0xb000000b, 0x18000069, 0x94000001, 0xd4000001, value};
         File::Bytes bytes(pageSize);
         memcpy(bytes.data(), code, sizeof code);
-        memcpy(bytes.data() + 32, code, sizeof code);
+        // The second call skips a trap and still links to the next word.
+        u32 jump[] = {code[0], code[1], 0x18000089, 0x94000002, 0xd4200000, 0xd4000001, value};
+        memcpy(bytes.data() + 32, jump, sizeof jump);
         auto image = std::make_shared<Storage>(std::move(bytes), true);
         p.vm->install(pc, {pc + pageSize, Read | Execute, false, image, 0, "/system/test"});
         p.vm->install(alias, {alias + pageSize, Read | Execute, false, image, 0, "/system/test"});
@@ -140,7 +142,7 @@ static void executableImages(const char *firmware) {
             auto before = p.cpu.icount;
             p.runSlice();
             assert(p.cpu.icount == before + 5 && p.cpu.x[10] == entry && p.cpu.x[11] == base + pageSize);
-            assert(p.cpu.x[9] == value && p.cpu.x[30] == entry + 16 && p.cpu.pc == entry + 20);
+            assert(p.cpu.x[9] == value && p.cpu.x[30] == entry + 16 && p.cpu.pc == entry + (i % 2 ? 24 : 20));
         }
         if (g.kernel.nativeBlocks.enabled()) {
             assert(slot.targets && slot.targets[0]);
@@ -168,6 +170,7 @@ static void chainedPages(const char *firmware) {
     File::Bytes bytes(pageSize * 2);
     memcpy(bytes.data() + 192, extend, sizeof extend);
     memcpy(bytes.data() + 128, guards, sizeof guards);
+    memcpy(bytes.data() + 160, guards, sizeof guards);
     memcpy(bytes.data(), first, sizeof first);
     memcpy(bytes.data() + pageSize, second, sizeof second);
     memcpy(bytes.data() + 64, pair, sizeof pair);
@@ -186,12 +189,13 @@ static void chainedPages(const char *firmware) {
         assert(p.cpu.icount == before + 32 * 6 + 1 && p.get<u64>(address) == 528);
         assert(p.cpu.pc == pc + pageSize + sizeof second);
     }
-    // Warm the fallthrough first, then take each guard at a different
-    // retirement count. Neither path may see the later flags or register.
-    for (int i = 0; i < 10; ++i) {
-        unsigned value = i < 8 ? 2 : i - 8;
+    // Warm opposite paths in two copies, then exercise each exit. Neither
+    // path may see the later flags, register value or retirement count.
+    for (int i = 0; i < 22; ++i) {
+        int step = i / 2;
+        unsigned value = step < 8 ? (i % 2 ? 0 : 2) : step - 8;
         auto before = p.cpu.icount;
-        p.cpu.pc = pc + 128;
+        p.cpu.pc = pc + (i % 2 ? 160 : 128);
         p.cpu.x[9] = value;
         p.runSlice();
         assert(p.cpu.icount == before + (value == 0 ? 3 : value == 1 ? 5 : 6));

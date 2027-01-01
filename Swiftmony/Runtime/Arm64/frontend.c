@@ -1743,18 +1743,39 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
         guest_n++;
         p += 4;
         if (r == FE_END) {
-            /* Keep the fallthrough of short forward guards in registers.
-             * Stop at loops, existing entries and the original page limit. */
-            IROp *branch = ir->ops + first;
-            unsigned slot = (p & (GUEST_PAGE_SIZE - 1)) / 4;
-            if (guards == 2 || guest_n >= 12 || ir->n != first + 2 ||
-                branch->op < IRO_BCOND || branch->op > IRO_TBNZ || branch->imm <= p ||
-                !slot || (targets && targets[slot]) || guest_n >= max_insns ||
-                !(history->fallthrough[(slot - 1) / 64] & (1ULL << ((slot - 1) % 64))))
+            /* Follow short forward paths in this immutable page. Branches
+             * still retire, and the unselected edge keeps its own exit. */
+            IROp *branch = &ir->ops[first], *jump = &ir->ops[ir->n - 1];
+            if (jump->op != IRO_JMP || guest_n >= max_insns || guest_n >= 12 || guards == 2)
                 break;
-            ++guards;
-            branch->aux = 1;
-            --ir->n;  /* remove the paired JMP */
+            u64 target = jump->imm;
+            int conditional = branch->op >= IRO_BCOND && branch->op <= IRO_TBNZ;
+            if (conditional) {
+                if (branch->imm <= p) break;
+                unsigned slot = ((p - 4) & (GUEST_PAGE_SIZE - 1)) / 4;
+                if (!(history->fallthrough[slot / 64] & (1ULL << (slot % 64))))
+                    target = branch->imm;
+            } else if (branch != jump && branch->op != IRO_PCREL) {
+                break;  /* interpreter call with a possible PC change */
+            }
+            if (target < p || (target ^ pc) >= GUEST_PAGE_SIZE ||
+                (targets && targets[(target & (GUEST_PAGE_SIZE - 1)) / 4]))
+                break;
+            if (conditional) {
+                if (target != p) {
+                    /* Guard the fallthrough when the jump is the hot path. */
+                    branch->imm = p;
+                    if (branch->op == IRO_BCOND) branch->cc ^= 1;
+                    else if (branch->op == IRO_CBZ || branch->op == IRO_CBNZ)
+                        branch->op = branch->op == IRO_CBZ ? IRO_CBNZ : IRO_CBZ;
+                    else
+                        branch->op = branch->op == IRO_TBZ ? IRO_TBNZ : IRO_TBZ;
+                }
+                ++guards;
+                branch->aux = 1;
+            }
+            p = target;
+            --ir->n;
         }
         /* Stop while ops[] still holds a worst-case instruction AND the
          * IRO_JMP appended just below. */
