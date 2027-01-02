@@ -159,14 +159,22 @@ struct Process : Machine {
         return std::min(priority ? -20 - priority : policy == 5 ? 19 : nice, inheritedNice);
     }
     bool rendering() const { return group->drivesUI() || now() < group->clientUntil; }
+    // A process can keep a graphics context while its worker pool spins.
+    // Preserve the main thread, context owners and input/display services.
+    bool graphicsWorker() const {
+        return tid != pid && group->graphics && !graphicsContext && !group->handlesInputOrDisplay;
+    }
     bool deferForInput(u64 tick) const {
         return tick < backgroundUntil && kernel->elapsed < backgroundElapsed && kernel->interacting(tick) &&
-               effectiveNice() >= -20 && !rendering();
+               effectiveNice() >= -20 && (!rendering() || graphicsWorker());
     }
-    u64 quantum() const {
+    u64 quantum(bool interactive = false) const {
         // Keep more of a frame's working set hot between blocking calls.
         // Scale every priority equally and keep interpreted slices short.
-        u64 slice = 65536 - 2048 * effectiveNice();
+        int rank = effectiveNice();
+        u64 slice = 65536 - 2048 * rank;
+        if (interactive && backgroundUntil && graphicsWorker() && rank >= -20)
+            return slice;
         return rendering() && !cpu.fpcr && kernel->nativeBlocks.enabled() ? 8 * slice : slice;
     }
     void inheritPriority();
@@ -174,7 +182,7 @@ struct Process : Machine {
     u64 robustList = 0;
     std::string threadName;
     std::shared_ptr<CPU> interrupted;
-    void runSlice();
+    void runSlice(bool interactive = false);
     void dispatch();
     void finishWait(s64 result);
     bool deliverSignal();

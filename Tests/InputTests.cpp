@@ -1,5 +1,6 @@
 #include "Guest.hpp"
 #include "Devices/Input.hpp"
+#include "../Drivers/GraphicsABI.hpp"
 
 static std::vector<InputStream::Event> events(Guest &g, int fd) {
     using Event = InputStream::Event;
@@ -45,6 +46,22 @@ static void contacts(const char *firmware) {
     assert(!p.deferForInput(tick));
     assert(p.quantum() == normal * (g.kernel.nativeBlocks.enabled() ? 8 : 1));
     p.group->clientUntil = 0;
+
+    gpu::Request request{gpu::Op::MakeCurrent};
+    p.put(addr, &request, sizeof request);
+    assert(p.graphicsCall(gpu::Dispatch, addr) == 0 && !p.deferForInput(tick));
+    int tid = (int)Guest::call(p, 220, 0x10900);
+    auto &worker = *g.kernel.tasks.at(tid);
+    assert(!worker.deferForInput(tick));
+    worker.backgroundUntil = p.backgroundUntil;
+    worker.backgroundElapsed = p.backgroundElapsed;
+    assert(worker.deferForInput(tick) && worker.quantum(true) == normal);
+    worker.graphicsContext = 1;
+    assert(!worker.deferForInput(tick) && worker.quantum(true) == p.quantum());
+    worker.graphicsContext = 0;
+    worker.priority = 1;
+    assert(!worker.deferForInput(tick));
+    worker.priority = 0;
     auto first = slots();
     assert(first[0] >= 0 && first[1] == -1 && first[3] >= 0 && first[0] != first[3]);
     assert(Guest::call(p, 29, fd, 0x80184540, addr) == 0);
@@ -70,7 +87,7 @@ static void contacts(const char *firmware) {
         }
         assert(frames == 5 && pressed == std::vector<int>({1, 0}));
     }
-    assert(!p.deferForInput(tick));
+    assert(!p.deferForInput(tick) && !worker.deferForInput(tick));
 }
 
 static void keyboard(const char *firmware) {

@@ -229,11 +229,11 @@ void Process::log(const std::string &s) {
         output("\n已达到日志长度上限。\n");
 }
 
-void Process::runSlice() {
+void Process::runSlice(bool interactive) {
     u32 insn = 0;
     yielded = false;
     fpcr_host_sync(cpu.fpcr);
-    u64 limit = cpu.icount + quantum();
+    u64 limit = cpu.icount + quantum(interactive);
     while (!exited && wait == Wait::None && cpu.icount < limit && !yielded) {
         if (interrupted && cpu.pc == 0xffff0000) {
             auto count = cpu.icount;

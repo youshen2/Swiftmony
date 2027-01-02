@@ -281,7 +281,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     p.sliceStart = p.cpu.icount;
                     p.counterOrigin = now();
                     activeCPU = &p;
-                    p.runSlice();
+                    p.runSlice(interacting(roundStart));
                     activeCPU = nullptr;
                     // Defer only after an entire CPU slice. Resume after four
                     // guest refreshes or 200 ms of host time, whichever is first.
