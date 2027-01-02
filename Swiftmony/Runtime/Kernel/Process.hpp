@@ -167,7 +167,7 @@ struct Process : Machine {
         // Keep more of a frame's working set hot between blocking calls.
         // Scale every priority equally and keep interpreted slices short.
         u64 slice = 65536 - 2048 * effectiveNice();
-        return rendering() && !cpu.fpcr && kernel->nativeBlocks.enabled() ? 4 * slice : slice;
+        return rendering() && !cpu.fpcr && kernel->nativeBlocks.enabled() ? 8 * slice : slice;
     }
     void inheritPriority();
     s64 handOffPriority(Futex key, u64 address, int owner, bool died);
