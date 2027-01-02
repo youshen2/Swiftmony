@@ -5,6 +5,7 @@
 #include "Processor.hpp"
 #include <chrono>
 #include <deque>
+#include <map>
 #include <set>
 
 struct Process;
@@ -101,9 +102,10 @@ struct Kernel {
     std::array<u8, 32> mainKey;
     std::array<u8, 64> authKey;
     std::map<int, std::unique_ptr<Process>> tasks;
-    // Normal waiters are ordered by futex and then by guest TID. Priority
-    // inheritance uses the owner chain and its own handoff rule.
-    std::set<std::pair<Futex, int>> futexWaiters;
+    // Negative RT priority sorts first. Equal keys keep insertion order,
+    // including all ordinary tasks regardless of nice value.
+    using FutexQueue = std::multimap<std::pair<Futex, int>, Process *>;
+    FutexQueue futexWaiters;
     std::array<std::shared_ptr<Binder>, 3> binders;
     Binder &binder(int index);
     std::map<u64, std::vector<Lock>> locks;

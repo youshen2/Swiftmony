@@ -1,5 +1,6 @@
 #include "Process.hpp"
 #include <bit>
+#include <climits>
 
 int Process::openPidFD(int target, int flags) {
     auto fd = std::make_shared<Descriptor>(File{"anon_inode:[pidfd]", 0700, 0, {}}, flags | 2);
@@ -213,10 +214,10 @@ void Process::releaseMutexes() {
 
 int Kernel::wake(Futex key, int max, u32 mask) {
     int woken = 0;
-    auto it = futexWaiters.lower_bound({key, 0});
-    while (woken < max && it != futexWaiters.end() && it->first == key) {
+    auto it = futexWaiters.lower_bound({key, INT_MIN});
+    while (woken < max && it != futexWaiters.end() && it->first.first == key) {
         // finishWait removes the current entry.
-        auto &p = tasks.at((it++)->second);
+        auto *p = (it++)->second;
         if (p->futexMask & mask) {
             p->finishWait(0);
             ++woken;
@@ -234,18 +235,24 @@ s64 Process::futexCall() {
     if (op == 1 || op == 10)
         return kernel->wake(key, (int)x[2], op == 10 ? (u32)x[5] : ~0u);
     if (op == 3 || op == 4) {
+        if ((int)x[2] < 0 || (int)x[3] < 0 || x[4] % 4)
+            return -22;
         if (op == 4 && get<u32>(x[0]) != (u32)x[5])
             return -11;
         int count = kernel->wake(key, (int)x[2]);
         int moved = 0;
         auto destination = keyFor(x[4], x[1] & 128);
         auto &waiters = kernel->futexWaiters;
-        auto it = waiters.lower_bound({key, 0});
-        while (moved < (int)x[3] && it != waiters.end() && it->first == key) {
-            auto node = waiters.extract(it++);
-            kernel->tasks.at(node.value().second)->futex = destination;
-            node.value().first = destination;
-            waiters.insert(std::move(node));
+        auto it = waiters.lower_bound({key, INT_MIN});
+        while (moved < (int)x[3] && it != waiters.end() && it->first.first == key) {
+            auto current = it++;
+            if (destination != key) {
+                auto node = waiters.extract(current);
+                auto *task = node.mapped();
+                task->futex = destination;
+                node.key().first = destination;
+                task->futexWaiter = waiters.insert(std::move(node));
+            }
             ++moved;
         }
         return count + moved;
@@ -306,7 +313,7 @@ s64 Process::futexCall() {
         piQueued = now();
         kernel->tasks.at(owner)->inheritPriority();
     } else
-        kernel->futexWaiters.emplace(key, tid);
+        futexWaiter = kernel->futexWaiters.emplace(std::pair{key, -priority}, this);
     return suspend(Wait::Futex, duration);
 }
 

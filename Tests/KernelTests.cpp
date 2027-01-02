@@ -868,6 +868,28 @@ static void scheduling(const char *firmware) {
     assert(Guest::call(p, 140, 1, 0, 7) == 0 && Guest::call(p, 141, 0, child) == 13);
 }
 
+static void futexOrder(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto thread = [&]() -> Process & { return *g.kernel.tasks.at((int)Guest::call(p, 220, 0x10900)); };
+    auto &later = thread(), &first = thread(), &realtime = thread();
+    constexpr u64 queue = Guest::buffer, other = queue + 4;
+    int priority = 2;
+    p.put(queue + 8, &priority, 4);
+    assert(Guest::call(p, 119, realtime.tid, 1, queue + 8) == 0);
+
+    // Move a regular waiter behind a higher TID already on the destination.
+    Guest::call(first, 98, queue, 128, 0);
+    Guest::call(later, 98, other, 128, 0);
+    assert(Guest::call(p, 98, other, 131, 0, 1, queue) == 1);
+    Guest::call(realtime, 98, queue, 128, 0);
+    for (auto *next : {&realtime, &first, &later}) {
+        assert(Guest::call(p, 98, queue, 129, 1) == 1);
+        assert(next->wait == Process::Wait::None);
+    }
+    assert(g.kernel.futexWaiters.empty());
+}
+
 static void sleepingThread(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -1015,6 +1037,7 @@ int main(int argc, char **argv) {
     binderPriority(argv[1]);
     syscallFilters(argv[1]);
     scheduling(argv[1]);
+    futexOrder(argv[1]);
     sleepingThread(argv[1]);
     controlGroups(argv[1]);
     threadQoS(argv[1]);

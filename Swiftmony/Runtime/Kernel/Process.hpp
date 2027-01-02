@@ -154,6 +154,7 @@ struct Process : Machine {
     bool yielded = false, suspending = false;
     u64 backgroundUntil = 0, backgroundElapsed = 0;
     Futex futex;
+    Kernel::FutexQueue::iterator futexWaiter{};
     u32 futexMask = ~0u;
     int piOwner = 0, inheritedNice = 20;
     Binder::Priority binderPriority;
