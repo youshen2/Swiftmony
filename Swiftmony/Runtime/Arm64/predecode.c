@@ -500,6 +500,20 @@ void pd_fill(PDEnt *e, u32 insn) {
 /* ---- helpers transcribed from decode.c (which must stay unmodified) ---- */
 
 static inline u64 pd_awc(u64 x, u64 y, int cin, bool is64, u32 *flags) {
+#if defined(__aarch64__)
+    u64 res, nzcv;
+    /* With carry-in one, x + y + 1 is x - ~y, including NZCV. The
+     * 32-bit instructions also zero the upper half of the result. */
+    if (is64) {
+        if (cin) __asm__("subs %0, %2, %3\n\tmrs %1, nzcv" : "=r"(res), "=r"(nzcv) : "r"(x), "r"(~y) : "cc");
+        else __asm__("adds %0, %2, %3\n\tmrs %1, nzcv" : "=r"(res), "=r"(nzcv) : "r"(x), "r"(y) : "cc");
+    } else {
+        if (cin) __asm__("subs %w0, %w2, %w3\n\tmrs %1, nzcv" : "=r"(res), "=r"(nzcv) : "r"(x), "r"(~y) : "cc");
+        else __asm__("adds %w0, %w2, %w3\n\tmrs %1, nzcv" : "=r"(res), "=r"(nzcv) : "r"(x), "r"(y) : "cc");
+    }
+    *flags = (u32)nzcv;
+    return res;
+#else
     u64 res;
     u32 N, Z, C, V;
     if (is64) {
@@ -521,6 +535,7 @@ static inline u64 pd_awc(u64 x, u64 y, int cin, bool is64, u32 *flags) {
     }
     *flags = (N ? PS_N : 0) | (Z ? PS_Z : 0) | (C ? PS_C : 0) | (V ? PS_V : 0);
     return res;
+#endif
 }
 
 static inline void pd_logical_flags(CPU *c, u64 res, bool is64) {
