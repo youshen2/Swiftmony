@@ -731,6 +731,11 @@ static unsigned access_op(const IROp *o) {
     return MDESC_IS64(o->aux) ? 2 : 3;
 }
 
+/* SIMD B,H,S,D,Q use the integer size bits, with a separate Q bit. */
+static u32 vector_access(unsigned szl) {
+    return 0x04000000u | (szl == 4 ? 0x00800000u : 0);
+}
+
 /* Reserve each load destination before the probe. A fault sees its old
  * value; a successful helper reloads it into the same register as a hit. */
 static void emit_mem(BE *be, const IRBlock *ir, int i) {
@@ -759,7 +764,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
     if (is_v) {
         /* SIMD LDR/STR B,H,S,D,Q [x2,va]. Sub-Q loads zero the upper bits. */
         u32 op = enc_ldstr(szl & 3, !is_st, (unsigned)hv, 2, va);
-        ei(e, op | 0x04000000u | (szl == 4 ? 0x00800000u : 0));
+        ei(e, op | vector_access(szl));
     } else {
         ei(e, enc_ldstr(szl, access_op(o), is_st ? hb : hd, 2, va));
     }
@@ -794,7 +799,11 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
     int ha = ra_use(be, o->a);
     for (int t = 0; t < k; t++) {
         const IROp *p = &ir->ops[i + t];
-        if (p->op == IRO_ST) {
+        if (p->op == IRO_STV || p->op == IRO_LDV) {
+            unsigned vn = MDESC_RT(p->aux);
+            write |= p->op == IRO_STV;
+            regs[t] = p->op == IRO_STV ? vra_use(be, vn) : vra_map(be, vn);
+        } else if (p->op == IRO_ST) {
             write = 1;
             regs[t] = ra_use(be, p->b);
         } else {
@@ -830,11 +839,29 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
             addr = 16;
             d = 0;
         }
-        ei(e, enc_ldst0(szl, access_op(p), rt, addr) | ((u32)(d >> szl) << 10));
+        unsigned offset = (unsigned)(d >> szl);
+        if (p->op >= IRO_LDV) {
+            int load = p->op == IRO_LDV;
+            /* Only pair the native hits. The two helpers still retire in
+             * order if the second vector crosses a guest page boundary. */
+            if (szl >= 2 && offset <= 63 && t + 1 < k && p[1].op == p->op &&
+                p[1].cc == szl && p[1].imm == p->imm + (1u << szl) &&
+                (!load || regs[t] != regs[t + 1])) {
+                ei(e, 0x2d000000u | ((szl - 2) << 30) | (load << 22) |
+                      (offset << 15) | (regs[t + 1] << 10) | (addr << 5) | rt);
+                ++t;
+            } else {
+                ei(e, enc_ldst0(szl & 3, load, rt, addr) | vector_access(szl) | (offset << 10));
+            }
+        } else {
+            ei(e, enc_ldst0(szl, access_op(p), rt, addr) | (offset << 10));
+        }
     }
     defer_exit(be, miss, o, k, lo)->write = write;
-    for (int t = 0; t < k; t++)
+    for (int t = 0; t < k; t++) {
         if (o[t].op == IRO_LD && regs[t] >= 0) be->dirty[o[t].dst] = 1;
+        if (o[t].op == IRO_LDV) be->vdirty[MDESC_RT(o[t].aux)] = 1;
+    }
     be->fl = FL_MEM;
 }
 
@@ -1974,7 +2001,7 @@ static void emit_stack(BE *be, const IROp *o) {
         unsigned vn = MDESC_RT(o->aux);
         int load = o->op == IRO_LDV;
         int hv = load ? vra_def(be, vn) : vra_use(be, vn);
-        op = enc_ldst0(szl & 3, load, hv, addr) | 0x04000000u | (szl == 4 ? 0x00800000u : 0);
+        op = enc_ldst0(szl & 3, load, hv, addr) | vector_access(szl);
     } else {
         int rt = o->op == IRO_LD ? ra_def(be, o->dst) : ra_use(be, o->b);
         op = enc_ldst0(szl, access_op(o), rt, addr);
@@ -2411,15 +2438,12 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             chain_at_site(be);
             break;
         }
-        case IRO_LD: case IRO_ST: {
+        case IRO_LD: case IRO_ST: case IRO_LDV: case IRO_STV: {
             int k = jit_mem_run_len(ir, i);
             if (k >= 2) { emit_mem_run(be, ir, i, k); return k; }
             emit_mem(be, ir, i);
             break;
         }
-        case IRO_LDV: case IRO_STV:
-            emit_mem(be, ir, i);
-            break;
         case IRO_ATOMIC:
             emit_atomic(be, ir, i);
             break;

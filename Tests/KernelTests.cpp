@@ -195,7 +195,10 @@ static void chainedPages(const char *firmware) {
     u32 mixed[] = {0xf9400124, 0xf9000524, 0xf9400529, 0xd4000001};
     // add x6,x6,x9 / subs x9,x9,#1 / b.ne -8 / svc
     u32 loop[] = {0x8b0900c6, 0xf1000529, 0x54ffffc1, 0xd4000001};
+    // ldp q0,q1,[x9] / stp q1,q0,[x9,#32] / ldr d0,[x9,#32] / svc
+    u32 vectors[] = {0xad400520, 0xad010121, 0xfd401120, 0xd4000001};
     File::Bytes bytes(pageSize * 2);
+    memcpy(bytes.data() + 352, vectors, sizeof vectors);
     memcpy(bytes.data() + 320, readStack, sizeof readStack);
     memcpy(bytes.data() + 288, loop, sizeof loop);
     memcpy(bytes.data() + 256, mixed, sizeof mixed);
@@ -264,6 +267,17 @@ static void chainedPages(const char *firmware) {
         assert(p.cpu.x[6] == 0xffffffff80010080 && p.cpu.x[7] == 0xfffffffff00d0001);
         assert(p.cpu.x[3] == 0xffffffffffff8001 && p.cpu.x[9] == 0xffffff80);
         assert(p.cpu.x[10] == 0xffffffff80010080);
+    }
+    // The last iteration splits the first vector pair across two pages.
+    for (int i = 0; i < 9; ++i) {
+        u64 address = Guest::buffer + (i == 8 ? pageSize - 16 : 0);
+        u64 data[] = {11, 22, 33, 44};
+        p.put(address, data, sizeof data);
+        p.cpu.pc = pc + 352;
+        p.cpu.x[9] = address;
+        p.runSlice();
+        assert(p.get<u64>(address + 40) == 44 && p.get<u64>(address + 48) == 11);
+        assert(p.cpu.v[0].d[0] == 33 && p.cpu.v[0].d[1] == 0);
     }
     u64 words[] = {123, 456};
     // The same stack accesses fit one writable page, then span two pages.

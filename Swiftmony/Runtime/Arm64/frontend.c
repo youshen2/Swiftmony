@@ -1670,7 +1670,8 @@ static void mark_dead_flags(IRBlock *ir) {
 
 int jit_mem_run_len(const IRBlock *ir, int i) {
     const IROp *o = &ir->ops[i];
-    if (o->op != IRO_LD && o->op != IRO_ST) return 1;
+    if (o->op < IRO_LD || o->op > IRO_STV) return 1;
+    int simd = o->op >= IRO_LDV;
     s64 lo = (s64)o->imm, hi = lo + (s64)(1u << o->cc);
     u8 seen[6];
     int nseen = 0;
@@ -1678,13 +1679,16 @@ int jit_mem_run_len(const IRBlock *ir, int i) {
     int k = 1;
     for (; i + k < ir->n && k < 8; k++) {
         const IROp *p = &ir->ops[i + k];
-        if ((p->op != IRO_LD && p->op != IRO_ST) || p->a != o->a) break;
+        if (p->op < IRO_LD || p->op > IRO_STV || (p->op >= IRO_LDV) != simd || p->a != o->a) break;
         const IROp *prev = p - 1;
         if (prev->op == IRO_LD && prev->dst == o->a)
             break;                    /* a prior load clobbered the base */
         s64 plo = (s64)p->imm, phi = plo + (s64)(1u << p->cc);
         s64 nlo = plo < lo ? plo : lo, nhi = phi > hi ? phi : hi;
         if (nhi - nlo > 4096) break;  /* span must fit one guest page */
+        lo = nlo;
+        hi = nhi;
+        if (simd) continue;           /* the vector pool holds all eight */
         u8 r = p->op == IRO_ST ? p->b : p->dst;
         int found = 0;
         for (int t = 0; t < nseen; t++)
@@ -1693,8 +1697,6 @@ int jit_mem_run_len(const IRBlock *ir, int i) {
             if (nseen >= 6) break;    /* register budget */
             seen[nseen++] = r;
         }
-        lo = nlo;
-        hi = nhi;
     }
     // A register or span limit must never split an integer pair.
     if (ir->ops[i + k - 1].aux & MDESC_PAIRBIT) --k;

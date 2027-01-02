@@ -431,7 +431,7 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
                  u32 max_insns, const u32 *targets, const BranchHistory *history);
 
 /* Length (>= 1) of the fusable memory-op run starting at op i: consecutive
- * integer LD or ST ops off the same unclobbered base with constant offsets
+ * integer or SIMD accesses off the same unclobbered base with constant offsets
  * whose whole span fits one guest page (and a small register budget). The
  * backends emit one span-checked D-TLB probe for the run. */
 int jit_mem_run_len(const IRBlock *ir, int i);
