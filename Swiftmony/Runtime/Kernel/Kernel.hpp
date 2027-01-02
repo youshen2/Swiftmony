@@ -103,7 +103,12 @@ struct Kernel {
     std::vector<std::weak_ptr<InputStream>> inputs;
     std::vector<std::weak_ptr<FileNotifications>> watchers;
     u32 renameCookie = 0;
-    u64 interactionUntil = 0;
+    u64 interactionUntil = 0, interactionElapsed = 0;
+    // A guest still starting services can take longer to finish a gesture.
+    // Extend the host window only until the animation has had time to run.
+    bool interacting(u64 tick) const {
+        return tick < interactionUntil || (elapsed < interactionElapsed && tick < interactionUntil + 4'000'000'000);
+    }
     void deliverInput();
     u64 transactions = 0;
     std::set<std::string> packagesOpened;

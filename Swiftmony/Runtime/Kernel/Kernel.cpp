@@ -265,9 +265,8 @@ void Kernel::run(std::unique_ptr<Process> root) {
                         p.dispatch();
                 }
                 if (!p.exited && p.wait == Process::Wait::None) {
-                    // While a gesture is active, spread CPU-bound background
-                    // work over two refreshes. Remember the earliest eligible
-                    // thread so it can use spare time between frames.
+                    // Keep the earliest deferred thread eligible for idle gaps.
+                    // Recheck its priority every round in case a UI task needs it.
                     if (p.deferForInput(roundStart)) {
                         if (p.backgroundUntil < resume) {
                             resume = p.backgroundUntil;
@@ -282,8 +281,13 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     activeCPU = &p;
                     p.runSlice();
                     activeCPU = nullptr;
-                    p.backgroundUntil =
-                        p.wait == Process::Wait::None && !p.yielded ? roundStart + 2 * period : 0;
+                    // Defer only after an entire CPU slice. Resume after four
+                    // guest refreshes or 200 ms of host time, whichever is first.
+                    if (p.wait == Process::Wait::None && !p.yielded) {
+                        p.backgroundUntil = roundStart + 200'000'000;
+                        p.backgroundElapsed = elapsed + 4 * period;
+                    } else
+                        p.backgroundUntil = 0;
                     instructions += p.cpu.icount - p.sliceStart;
                     // Time spent by the host interpreter must not expire guest watchdogs.
                     elapsed += p.sliceNanoseconds();
@@ -336,7 +340,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
             u64 wait = std::min({next - now() - covered, nextWall - wall, resume - tick});
             // Give one thread the idle gap before the next wakeup, leaving
             // short timer waits alone. The next round checks for input first.
-            constexpr u64 minGap = 140000; // roughly one native slice, in ns
+            constexpr u64 minGap = 900'000; // allow for cold code and page translations
             if (deferred && wait > minGap) {
                 deferred->backgroundUntil = 0;
                 wait = 0;

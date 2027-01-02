@@ -54,7 +54,7 @@ s64 Process::cloneTask() {
         child->resetPolicy = false;
     }
     child->inheritedNice = 20;
-    child->backgroundUntil = 0;
+    child->backgroundUntil = child->backgroundElapsed = 0;
     child->pending = 0;
     child->signals.clear();
     child->deadline = child->wakeTime = child->wallDeadline = 0;

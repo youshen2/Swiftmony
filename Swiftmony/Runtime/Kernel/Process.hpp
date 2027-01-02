@@ -149,7 +149,7 @@ struct Process : Machine {
         bool active(u64 sp) const { return base && sp >= base && sp - base < size; }
     } signalStack;
     bool yielded = false, suspending = false;
-    u64 backgroundUntil = 0;
+    u64 backgroundUntil = 0, backgroundElapsed = 0;
     Futex futex;
     u32 futexMask = ~0u;
     int piOwner = 0, inheritedNice = 20;
@@ -160,8 +160,8 @@ struct Process : Machine {
     }
     bool rendering() const { return group->drivesUI() || now() < group->clientUntil; }
     bool deferForInput(u64 tick) const {
-        return backgroundUntil > tick && tick < kernel->interactionUntil && effectiveNice() >= -20 &&
-               !rendering();
+        return tick < backgroundUntil && kernel->elapsed < backgroundElapsed && kernel->interacting(tick) &&
+               effectiveNice() >= -20 && !rendering();
     }
     u64 quantum() const {
         // Keep more of a frame's working set hot between blocking calls.

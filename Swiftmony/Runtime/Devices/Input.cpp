@@ -185,7 +185,8 @@ void Kernel::deliverInput() {
                 contact.y = item.y;
             }
         }
-        interactionUntil = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 2000000000;
+        interactionUntil = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 2'000'000'000;
+        interactionElapsed = elapsed + 1'200'000'000;
         for (auto &stream : inputs) {
             auto input = stream.lock();
             if (!input || input->disconnected || input->index != index)
