@@ -338,6 +338,14 @@ static void fill_ldst(PDEnt *e, u32 insn) {
         }
     }
 
+    // LD1R reads just one element. Multiplication tiles it across a D lane.
+    if ((insn & 0xbf60f000u) == 0x0d40c000u && (BIT(23) || !e->rm)) {
+        static const u64 repeat[] = {0x0101010101010101ull, 0x0001000100010001ull, 0x100000001ull, 1};
+        e->op = PD_LD1R;
+        e->imm = repeat[BITS(11, 10)];
+        return;
+    }
+
     // Contiguous two-register LD1/ST1 transfers have the same access and
     // fault order as a D or Q pair. Only immediate post-indexing has a
     // fixed writeback. V31 wraps to V0 for the second register.
@@ -844,6 +852,7 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_LDRQ] = &&L_LDRQ,
         [PD_STRQ] = &&L_STRQ,
         [PD_LDRV] = &&L_LDRV,
+        [PD_LD1R] = &&L_LD1R,
         [PD_STRV] = &&L_STRV,
         [PD_LDRQPRE] = &&L_LDRQPRE,
         [PD_LDRQPOST] = &&L_LDRQPOST,
@@ -1680,6 +1689,18 @@ L_LDRQ:
     }
 L_STRQ:
     ACCESS(pd_write128(c, dtlb, reg_xsp(c, e->rn) + e->imm, &c->v[e->rd])); NEXT;
+L_LD1R:
+    {
+        unsigned bytes = 1u << BITS(11, 10);
+        u64 va = reg_xsp(c, e->rn), t;
+        ACCESS(pd_read(c, dtlb, va, bytes, &t));
+        t *= e->imm;
+        c->v[e->rd].d[0] = t;
+        c->v[e->rd].d[1] = BIT(30) ? t : 0;
+        if (BIT(23))
+            set_xsp(c, e->rn, va + (e->rm == 31 ? bytes : reg_x(c, e->rm)));
+        NEXT;
+    }
 L_LDRV:
     {   /* rm = byte count 1/2/4/8; high half cleared */
         u64 t;

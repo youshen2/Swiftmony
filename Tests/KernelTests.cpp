@@ -176,9 +176,15 @@ static void vectorScan(const char *firmware) {
     pd_fill(&e, 0x4cc3a05f); // register writeback uses X3
     assert(e.op == PD_GENERIC);
 
-    // DUP, CMEQ (register and zero), BIF, AND, ADDP and UMOV from a byte scan.
-    u32 code[] = {0x4e010c20, 0x4e040c90, 0x6e208c25, 0x4e209844,
-                  0x6ee71ca3, 0x4e301c71, 0x4e32be31, 0x4e083e25};
+    // Byte scan followed by LD1R {v4.2d}, [x14], #8 and LD1R {v6.4h}, [x14].
+    u32 code[] = {0x4e010c20, 0x4e040c90, 0x6e208c25, 0x4e209844, 0x6ee71ca3,
+                  0x4e301c71, 0x4e32be31, 0x4e083e25, 0x4ddfcdc4, 0x0d40c5c6};
+    pd_fill(&e, code[8]);
+    assert(e.op == PD_LD1R);
+    u64 data[] = {0x23456789abcdef01, 0x3412};
+    p.cpu.x[14] = Guest::buffer;
+    p.put(Guest::buffer, data, sizeof data);
+    p.cpu.v[6].d[1] = ~0ull;
     p.cpu.pc = 0x20000;
     p.cpu.x[1] = 0x41;
     p.cpu.x[4] = 0x40100401;
@@ -191,7 +197,8 @@ static void vectorScan(const char *firmware) {
         exec_a64(&expected, word);
     pd_run(&p.cpu, g.kernel.decoded.get(), reinterpret_cast<const u8 *>(code), &p.exception,
            std::size(code), p.vm->dtlb(), nullptr, false);
-    assert(!p.exception && p.cpu.x[5] == expected.x[5] && !memcmp(p.cpu.v, expected.v, sizeof expected.v));
+    assert(!p.exception && p.cpu.x[5] == expected.x[5] && p.cpu.x[14] == expected.x[14]);
+    assert(!memcmp(p.cpu.v, expected.v, sizeof expected.v));
 }
 
 static void interpreterState(const char *firmware) {

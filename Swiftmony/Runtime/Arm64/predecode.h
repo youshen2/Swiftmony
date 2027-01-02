@@ -132,7 +132,7 @@ enum {
     PD_STP32, PD_STP32PRE, PD_STP32POST,
 
     /* FP/SIMD register load/store (rd = Vt; PD_LDRV/STRV: rm = byte count) */
-    PD_LDRQ, PD_STRQ, PD_LDRV, PD_STRV,
+    PD_LDRQ, PD_STRQ, PD_LDRV, PD_STRV, PD_LD1R,
     PD_LDRQPRE, PD_LDRQPOST, PD_STRQPRE, PD_STRQPOST,
     /* FP/SIMD pairs (rm = Vt2, imm = scaled offset) */
     PD_LDPQ, PD_LDPQPRE, PD_LDPQPOST,

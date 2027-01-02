@@ -1441,6 +1441,21 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
 
         /* ---- FP/SIMD single loads/stores (rd = Vt) ---- */
         /* PD_LDRV/PD_STRV: e->rm = byte count (1/2/4/8) -> log2 = ctz. */
+        case PD_LD1R: {
+            unsigned size = (insn >> 10) & 3, bytes = 1u << size;
+            u32 q = insn & (1u << 30);
+            put_ldv(ir, rsp(e->rn), 0, e->rd, size, pc);
+            // DUP Vt, Vt.<T>[0]. A scalar D load already produces the 1D result.
+            if (q || bytes != 8) {
+                u32 dup = 0x0e000400u | q | (bytes << 16) | (e->rd << 5) | e->rd;
+                ir_put(ir, IRO_VOP, 0, VREG_ZERO, VREG_ZERO, VREG_ZERO, 0, dup, VC_COPY)->imm2pc = pc;
+            }
+            if (insn & (1u << 23)) {
+                if (e->rm == 31) put_wb(ir, e->rn, bytes);
+                else ir_put(ir, IRO_ADD, 1, rsp(e->rn), rsp(e->rn), e->rm, 0, 0, 0);
+            }
+            break;
+        }
         case PD_LDRQ:  put_ldv(ir, rsp(e->rn), (s64)e->imm, e->rd, 4, pc); break;
         case PD_STRQ:  put_stv(ir, rsp(e->rn), (s64)e->imm, e->rd, 4, pc); break;
         case PD_LDRV:  put_ldv(ir, rsp(e->rn), (s64)e->imm, e->rd, (unsigned)__builtin_ctz(e->rm), pc); break;
