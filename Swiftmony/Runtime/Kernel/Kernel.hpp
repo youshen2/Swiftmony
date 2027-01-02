@@ -26,11 +26,17 @@ struct ChildStatus {
     int code, uid, pgid;
     u64 cpuTime, maxRSS;
 };
-// The user-supplied part of an AArch64 siginfo_t, including sigval.
+// AArch64 siginfo_t prefix. For child events sigval holds si_status.
 struct SignalInfo {
     int number, error, code, pad;
     int sender, uid;
-    u64 value;
+    u64 value, userTicks = 0;
+
+    static SignalInfo child(int sig, int pid, int uid, int status, u64 cpuTime = 0) {
+        int reason = status & 128 ? 3 : status & 127 ? 2 : 1; // CLD_DUMPED, CLD_KILLED, CLD_EXITED
+        u32 result = reason == 1 ? status >> 8 : status & 127;
+        return {sig, 0, reason, 0, pid, uid, result, cpuTime / 10000000};
+    }
 };
 using SignalQueue = std::map<int, std::deque<SignalInfo>>;
 struct GuestTimer {

@@ -1451,13 +1451,9 @@ s64 Process::processCall() {
         }
         int id = it->first, status = it->second.code;
         if (byId && x[2]) {
-            int info[32] = {17,
-                            0,
-                            status & 127 ? 2 : 1,
-                            0,
-                            id,
-                            it->second.uid,
-                            status & 127 ? status & 127 : status >> 8};
+            int info[32]{};
+            auto child = SignalInfo::child(17, id, it->second.uid, status);
+            memcpy(info, &child, sizeof child);
             put(x[2], info, sizeof info);
         } else if (!byId && x[1])
             put(x[1], &status, 4);

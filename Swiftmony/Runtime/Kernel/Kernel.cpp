@@ -173,12 +173,16 @@ void Kernel::reap() {
             auto parent = find(p.group->parent);
             if (parent) {
                 int sig = p.group->exitSignal;
-                if (sig == 17 && (*parent->group->actions)[17].handler != 1)
+                const auto &action = (*parent->group->actions)[17];
+                bool ignored = sig == 17 && action.handler == 1;
+                if (sig == 17 && !ignored && !(action.flags & 2)) // SA_NOCLDWAIT
                     parent->group->children.emplace(
                         p.pid, ChildStatus{p.status, p.uid, p.group->pgid, p.group->cpuTime + p.group->childrenTime,
                                            std::max(p.peakRSS(), p.group->childrenRSS)});
-                if (sig > 0 && sig <= 64)
-                    signal(parent->pid, sig);
+                if (sig > 0 && sig <= 64 && !ignored) {
+                    auto info = SignalInfo::child(sig, p.pid, p.uid, p.status, p.group->cpuTime);
+                    signal(parent->pid, sig, false, &info);
+                }
                 if (parent->vforkChild == p.pid)
                     parent->vforkChild = 0;
             }

@@ -323,13 +323,12 @@ s64 Process::eventCall() {
             int sig = __builtin_ctzll((pending | group->pending) & e.signalMask) + 1;
             auto received = takeSignal(sig);
             int info[32] = {sig, received.error, received.code, received.sender, received.uid};
-            memcpy(info + 12, &received.value, 8);
-            info[11] = (int)received.value;
-            if (sig == 17 && !group->children.empty()) {
-                info[3] = group->children.begin()->first;
-                info[4] = group->children.begin()->second.uid;
-                info[2] = 1;
-                info[10] = group->children.begin()->second.code >> 8;
+            if (sig == 17 && received.code > 0) {
+                info[10] = (int)received.value;
+                memcpy(info + 14, &received.userTicks, 8);
+            } else {
+                memcpy(info + 12, &received.value, 8);
+                info[11] = (int)received.value;
             }
             timerInfo(sig, info, true);
             put(x[1], info, sizeof info);

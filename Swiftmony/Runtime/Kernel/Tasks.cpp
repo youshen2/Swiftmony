@@ -402,11 +402,6 @@ bool Process::deliverSignal() {
         frame[2] = cpu.pc;
         frame[3] = (u32)cpu.x[8] | (0xc00000b7ull << 32);
         trapData = -1;
-    } else if (sig == 17 && !group->children.empty()) {
-        auto [id, child] = *group->children.begin();
-        frame[1] = (child.code & 127) ? 2 : 1;
-        frame[2] = (u32)id | (u64(child.uid) << 32);
-        frame[3] = (child.code & 127) ? child.code & 127 : child.code >> 8;
     }
     timerInfo(sig, frame.data());
     auto uc = frame.data() + 16;

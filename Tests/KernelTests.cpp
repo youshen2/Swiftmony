@@ -36,6 +36,13 @@ static void resources(const char *firmware) {
     assert(p.get<int>(addr) == 7 << 8 && p.get<u64>(addr + 8) == 1);
     assert(Guest::call(p, 165, -1, addr) == 0 && p.get<u64>(addr + 8) == 234567);
     assert(Guest::call(p, 153, addr) > 0 && p.get<u64>(addr + 16) == 123);
+
+    // Reaping a child does not change the pending SIGCHLD payload.
+    u64 mask = 1ull << 16;
+    p.put(addr, &mask, sizeof mask);
+    assert(Guest::call(p, 137, addr, addr + 8) == 17);
+    assert(p.get<int>(addr + 16) == 1 && p.get<int>(addr + 24) == child);
+    assert(p.get<int>(addr + 32) == 7 && p.get<u64>(addr + 40) == 123);
 }
 
 static void sharedPages(const char *firmware) {
@@ -598,6 +605,26 @@ static void processEvents(const char *firmware) {
     p.dispatch();
     assert(p.cpu.x[0] == 1 && p.ready(p.table->get(process)) == 1);
     assert(Guest::call(p, 260, child) == child && p.ready(p.table->get(process)) == 17);
+
+    // Standard signals coalesce, even when a different child is now waitable.
+    int next = (int)Guest::call(p, 220, 17);
+    g.kernel.tasks.at(next)->terminate(9, true);
+    g.kernel.reap();
+    bits = 1ull << 16;
+    p.put(addr, &bits, 8);
+    assert(Guest::call(p, 74, signals, addr, 8) == signals);
+    assert(Guest::call(p, 63, signals, addr, 128) == 128);
+    assert(p.get<int>(addr + 12) == child && p.get<int>(addr + 8) == 1);
+    assert(Guest::call(p, 95, 1, next, addr, 4) == 0);
+    assert(p.get<int>(addr + 8) == 2 && p.get<int>(addr + 24) == 9);
+
+    (*p.group->actions)[17].flags = 2; // SA_NOCLDWAIT
+    next = (int)Guest::call(p, 220, 17);
+    g.kernel.tasks.at(next)->terminate(15, true);
+    g.kernel.reap();
+    assert(Guest::call(p, 260, next) == -10);
+    assert(Guest::call(p, 63, signals, addr, 128) == 128);
+    assert(p.get<int>(addr + 12) == next && p.get<int>(addr + 8) == 2 && p.get<int>(addr + 40) == 15);
 }
 
 static void pollWaits(const char *firmware) {
