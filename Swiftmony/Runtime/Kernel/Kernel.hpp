@@ -126,6 +126,7 @@ struct Kernel {
     u32 verifiedFiles = 0;
     bool parameters = false;
     bool streaming = false;
+    std::vector<u64> asleepUntil;
     int nextId = 2, nextRing = 1;
     unsigned nextNamespace = 2, nextMount = 1;
     u64 instructions = 0, revision = 1, binderRevision = 0;

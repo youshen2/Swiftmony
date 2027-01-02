@@ -36,6 +36,8 @@ Process *Kernel::find(int pid) {
 }
 
 void Process::finishWait(s64 result) {
+    if ((wait == Wait::Futex || wait == Wait::Timer) && roundIndex < kernel->asleepUntil.size())
+        kernel->asleepUntil[roundIndex] = 0;
     if (wait == Wait::IO)
         eventSources.clear();
     if (wait == Wait::Binder)
@@ -210,8 +212,10 @@ void Kernel::run(std::unique_ptr<Process> root) {
         // that removes tasks, and happens after the whole round completes.
         if (round.size() != tasks.size()) {
             round.clear();
+            asleepUntil.assign(tasks.size(), 0);
             groups = 0;
             for (auto &[id, task] : tasks) {
+                task->roundIndex = (unsigned)round.size();
                 round.push_back(task.get());
                 groups += id == task->pid;
             }
@@ -234,8 +238,15 @@ void Kernel::run(std::unique_ptr<Process> root) {
         u64 wall = clock(0), nextWall = UINT64_MAX;
         u64 roundStart = clock_gettime_nsec_np(CLOCK_MONOTONIC), resume = UINT64_MAX;
         Process *deferred = nullptr;
-        for (auto *ptr : round) {
-            auto &p = *ptr;
+        for (size_t i = 0; i < round.size(); ++i) {
+            auto &until = asleepUntil[i];
+            if (until > now()) {
+                if (until < next)
+                    next = std::min(next, round[i]->latestWake(until));
+                continue;
+            }
+            until = 0;
+            auto &p = *round[i];
             int tid = p.tid;
             if (p.exited) {
                 haveExit = true;
@@ -297,6 +308,12 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     p.group->cpuTime += p.sliceNanoseconds();
                     p.group->maxRSS = p.peakRSS();
                 }
+                // Secondary threads waiting on a timer or futex have no I/O
+                // readiness to poll. Signals and futex wakes clear their slots.
+                // Leaders still need to fire group timers every round.
+                if (p.pid != tid && (p.wait == Process::Wait::Futex || p.wait == Process::Wait::Timer) &&
+                    !p.wallDeadline && !p.wakeTime && !p.pending && !p.group->pending)
+                    until = p.deadline ? p.deadline : UINT64_MAX;
                 if (p.deadline && p.deadline < next)
                     next = std::min(next, p.latestWake(p.deadline));
                 if (p.wakeTime && p.wakeTime < next)

@@ -568,6 +568,35 @@ static void scheduling(const char *firmware) {
     assert(Guest::call(p, 140, 1, 0, 7) == 0 && Guest::call(p, 141, 0, child) == 13);
 }
 
+static void sleepingThread(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto &thread = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x10900));
+    constexpr u64 addr = Guest::buffer;
+    Guest::call(thread, 98, addr, 128, 0); // FUTEX_WAIT_PRIVATE
+    assert(thread.wait == Process::Wait::Futex);
+
+    // Both threads yield each round. Wake the waiter between two rounds,
+    // with no new thread or signal to force the scheduler to rebuild.
+    const u32 loop[] = {0xd4000001, 0x17ffffff};
+    p.map(addr + pageSize, pageSize, Read | Write | Execute);
+    p.put(addr + pageSize, loop, sizeof loop);
+    p.cpu.pc = thread.cpu.pc = addr + pageSize;
+    p.cpu.x[8] = thread.cpu.x[8] = 124;
+    __block int round = 0;
+    p.running = ^bool(u64) {
+        if (++round == 2)
+            assert(p.kernel->wake(thread.futex, 1) == 1);
+        if (round == 3) {
+            assert(thread.cpu.icount == 1);
+            p.terminate(0, true);
+        }
+        return true;
+    };
+    g.kernel.run(std::move(g.kernel.tasks.at(1)));
+    assert(round == 3);
+}
+
 static void controlGroups(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -658,6 +687,7 @@ int main(int argc, char **argv) {
     binderWaits(argv[1]);
     syscallFilters(argv[1]);
     scheduling(argv[1]);
+    sleepingThread(argv[1]);
     controlGroups(argv[1]);
     threadQoS(argv[1]);
     keyringIds(argv[1]);

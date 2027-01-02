@@ -36,6 +36,7 @@ struct Process : Machine {
     u64 pending = 0, waitRevision = 0;
     enum class Wait { None, IO, Timer, Child, Futex, Signal, Binder };
     Wait wait = Wait::None;
+    unsigned roundIndex = 0;
     bool pollsBinder = false;
     Binder::Reader binderReader{};
     std::vector<std::shared_ptr<Events>> eventSources;

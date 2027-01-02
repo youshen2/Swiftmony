@@ -324,6 +324,11 @@ int Kernel::signal(int id, int sig, bool thread, const SignalInfo *info) {
         queue.push_back(*info);
     }
     pending |= 1ull << (sig - 1);
+    // A shared signal can be taken by any unmasked thread of the group.
+    if (thread && target->roundIndex < asleepUntil.size())
+        asleepUntil[target->roundIndex] = 0;
+    else
+        std::fill(asleepUntil.begin(), asleepUntil.end(), 0);
     ++revision;
     return 0;
 }
