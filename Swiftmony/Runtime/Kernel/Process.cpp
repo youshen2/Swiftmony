@@ -233,6 +233,7 @@ void Process::runSlice(bool interactive) {
     u32 insn = 0;
     yielded = false;
     fpcr_host_sync(cpu.fpcr);
+    fpsr_clear();
     u64 limit = cpu.icount + quantum(interactive);
     bool foreground = interactive && rendering();
     while (!exited && wait == Wait::None && cpu.icount < limit && !yielded) {
@@ -243,6 +244,7 @@ void Process::runSlice(bool interactive) {
             cpu.m = this;
             blocked = savedMask;
             fpcr_host_sync(cpu.fpcr);
+            fpsr_clear();
             interrupted.reset();
             deliverSignal();
         }
@@ -268,7 +270,10 @@ void Process::runSlice(bool interactive) {
                 continue;
             if (exception == EC_SVC64 + 1) {
                 exception = 0;
+                // A syscall can clone the CPU or snapshot it for a signal.
+                fpsr_sync(&cpu);
                 dispatch();
+                fpsr_clear();
                 if ((pending || group->pending) && wait == Wait::None && !exited)
                     deliverSignal();
                 continue;
@@ -287,6 +292,7 @@ void Process::runSlice(bool interactive) {
         }
         throw std::runtime_error(error.str());
     }
+    fpsr_sync(&cpu);
 }
 
 static char *execute(SMDevice *device, const u8 *storageKey, bool streaming, const char *directory,

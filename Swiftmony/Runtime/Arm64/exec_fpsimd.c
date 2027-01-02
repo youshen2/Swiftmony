@@ -287,22 +287,29 @@ static void fp_wr_h(CPU *c, unsigned d, u16 h) { c->v[d].d[0] = h; c->v[d].d[1] 
  * model, is per host thread already and needs no help. */
 static __thread u32 g_fpexc;
 
-/* Fold the host's sticky flags into g_fpexc and clear them: fpsr_sync's
- * host half. */
+/* A cooperative guest thread shares its host FP environment with other
+ * tasks and device drivers. Start clean after a switch or a system call. */
+void fpsr_clear(void) {
+    g_fpexc = 0;
+#if defined(__aarch64__)
+    __asm__ volatile("msr fpsr, xzr");
+#else
+    feclearexcept(FE_ALL_EXCEPT);
+#endif
+}
+
 static void fold_host_fpexc(void) {
 #if defined(__aarch64__)
-    /* IDC has no C99 spelling -- <fenv.h> names the five IEEE exceptions and
-     * the Input Denormal is ARM's own -- so fetestexcept cannot see it, and
-     * with flush-to-zero mirrored into the host's FPCR the hardware is
-     * exactly where it comes from. Read and clear that one bit directly,
-     * leaving the five (and QC) to the portable calls below. */
+    /* ARM64 has the guest flag layout, including input denormal (IDC).
+     * Saturating operations already account for QC separately. */
     u64 hf;
     __asm__ volatile("mrs %0, fpsr" : "=r"(hf));
-    if (hf & 0x80u) {
-        g_fpexc |= FPSR_IDC;
-        __asm__ volatile("msr fpsr, %0" :: "r"(hf & ~(u64)0x80u));
+    const u32 mask = FPSR_IOC | FPSR_DZC | FPSR_OFC | FPSR_UFC | FPSR_IXC | FPSR_IDC;
+    if (hf & mask) {
+        g_fpexc |= (u32)hf & mask;
+        __asm__ volatile("msr fpsr, %0" :: "r"(hf & ~(u64)mask));
     }
-#endif
+#else
     int e = fetestexcept(FE_ALL_EXCEPT);
     if (!e) return;
     if (e & FE_INVALID)   g_fpexc |= FPSR_IOC;
@@ -311,6 +318,7 @@ static void fold_host_fpexc(void) {
     if (e & FE_UNDERFLOW) g_fpexc |= FPSR_UFC;
     if (e & FE_INEXACT)   g_fpexc |= FPSR_IXC;
     feclearexcept(FE_ALL_EXCEPT);
+#endif
 }
 
 void fpsr_sync(CPU *c) {

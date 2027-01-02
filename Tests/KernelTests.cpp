@@ -135,6 +135,28 @@ static void fusedFlags() {
     exec_a64(&cpu, 0xd51b443f);
 }
 
+static void threadFlags(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr u64 pc = 0x20000;
+    // Clear FPSR, compute +inf - 1.0 * +inf, yield, read FPSR into x9 and yield.
+    u32 code[] = {0xd51b443f, 0x1f028820, 0xd4000001, 0xd53b4429, 0xd4000001};
+    p.map(pc, pageSize, Read | Write);
+    p.put(pc, code, sizeof code);
+    assert(p.vm->protect(pc, pc + pageSize, Read | Execute));
+    int tid = (int)Guest::call(p, 220, 0x10900);
+    auto &other = *g.kernel.tasks.at(tid);
+    p.cpu.v[1].s[0] = 0x3f800000;
+    p.cpu.v[2].s[0] = 0x7f800000;
+    p.cpu.x[8] = other.cpu.x[8] = 124; // sched_yield
+    p.cpu.pc = pc;
+    other.cpu.pc = pc + 12;
+    p.runSlice();
+    other.runSlice();
+    p.runSlice();
+    assert(other.cpu.x[9] == 0 && p.cpu.x[9] == 1);
+}
+
 static void interpreterState(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -786,6 +808,7 @@ int main(int argc, char **argv) {
     translations(argv[1]);
     mappedResize(argv[1]);
     fusedFlags();
+    threadFlags(argv[1]);
     interpreterState(argv[1]);
     executableImages(argv[1]);
     chainedPages(argv[1]);

@@ -6,6 +6,8 @@ extern "C" {
 #include "../Arm64/esr.h"
 #include "../Arm64/sysreg.h"
 void fpcr_host_sync(u32);
+void fpsr_clear(void);
+void fpsr_sync(CPU *);
 }
 #include "../Filesystem/Storage.hpp"
 #include <array>
