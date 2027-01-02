@@ -125,6 +125,14 @@ using Object = void *;
 struct Surface {
     void *native;
     int width, height;
+    // The host keeps a separate framebuffer for each context and surface.
+    // A successful post copies its pixels and leaves the color buffer intact.
+    U32 owner;
+    bool posted, queried, damage;
+    void reset(U32 context) {
+        owner = context;
+        posted = queried = damage = false;
+    }
 };
 struct Context {
     U32 id;
@@ -150,6 +158,8 @@ void sizeOf(Surface *s) {
         return;
     int w = 0, h = 0;
     if (!NativeWindowHandleOpt(s->native, 1, &h, &w) && w > 0 && h > 0) {
+        if (s->width != w || s->height != h)
+            s->reset(0);
         s->width = w;
         s->height = h;
     }
@@ -271,8 +281,10 @@ EXPORT int eglDestroyContext(Object, Context *ctx) {
 }
 EXPORT Surface *eglCreatePbufferSurface(Object, Object, const int *attrs) {
     auto s = (Surface *)calloc(1, sizeof(Surface));
-    if (s)
-        *s = {nullptr, attribute(attrs, 0x3057, 1), attribute(attrs, 0x3056, 1)};
+    if (s) {
+        s->width = attribute(attrs, 0x3057, 1);
+        s->height = attribute(attrs, 0x3056, 1);
+    }
     return s;
 }
 EXPORT Surface *eglCreateWindowSurface(Object d, Object config, Object window, const int *) {
@@ -306,6 +318,8 @@ EXPORT int eglMakeCurrent(Object display, Surface *draw, Surface *read, Context 
         state.error = 0x3009;
         return 0;
     }
+    if (ctx && draw && draw->owner != ctx->id)
+        draw->reset(ctx->id);
     state = {ctx ? display : nullptr, ctx, draw, read, 0};
     return 1;
 }
@@ -323,6 +337,15 @@ EXPORT int eglQuerySurface(Object, Surface *s, int key, int *v) {
     if (!v || !s)
         return 0;
     sizeOf(s);
+    if (key == 0x313d) { // EGL_BUFFER_AGE_EXT / EGL_BUFFER_AGE_KHR
+        if (!state.context || state.draw != s) {
+            state.error = 0x300d; // EGL_BAD_SURFACE
+            return 0;
+        }
+        s->queried = true;
+        *v = s->posted && s->owner == state.context->id ? 1 : 0;
+        return 1;
+    }
     *v = key == 0x3057   ? s->width
          : key == 0x3056 ? s->height
          : key == 0x3093 ? 0x3095
@@ -337,6 +360,7 @@ EXPORT int eglSwapBuffers(Object, Surface *s) {
         glFlush();
         return 1;
     }
+    s->posted = false;
     void *buffer = nullptr;
     int fence = -1;
     if (NativeWindowRequestBuffer(s->native, &buffer, &fence) || !buffer) {
@@ -351,13 +375,29 @@ EXPORT int eglSwapBuffers(Object, Surface *s) {
         return 0;
     }
     bool ok = !NativeWindowFlushBuffer(s->native, buffer, -1, {nullptr, 0});
+    if (ok) {
+        s->posted = state.draw == s && state.context && s->owner == state.context->id;
+        s->queried = s->damage = false;
+    }
     sizeOf(s);
     return ok;
 }
 EXPORT int eglSwapBuffersWithDamageKHR(Object d, Surface *s, const int *, int) {
     return eglSwapBuffers(d, s);
 }
-EXPORT int eglSetDamageRegionKHR(Object, Surface *, const int *, int) { return 1; }
+EXPORT int eglSetDamageRegionKHR(Object, Surface *s, const int *, int) {
+    if (!s || !s->native || s != state.draw || !state.context) {
+        state.error = 0x3009; // EGL_BAD_MATCH
+        return 0;
+    }
+    if (!s->queried || s->damage) {
+        state.error = 0x3002; // EGL_BAD_ACCESS
+        return 0;
+    }
+    // Retaining the full framebuffer preserves every pixel outside the region.
+    s->damage = true;
+    return 1;
+}
 EXPORT int eglSurfaceAttrib(Object, Surface *, int, int) { return 1; }
 EXPORT int eglSwapInterval(Object, int n) { return n >= 0 && n <= 1; }
 EXPORT int eglWaitClient() {
