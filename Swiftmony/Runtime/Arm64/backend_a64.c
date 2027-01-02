@@ -894,7 +894,7 @@ static void emit_deferred_exit(BE *be, const DeferredExit *m) {
     memcpy(be->dirty, m->dirty, sizeof m->dirty);
     memcpy(be->vv2h, m->vv2h, sizeof m->vv2h);
     memcpy(be->vdirty, m->vdirty, sizeof m->vdirty);
-    if (m->op->op == IRO_VOP) {
+    if (m->op->op == IRO_VOP || m->op->op == IRO_VSTRUCT) {
         emit_vop_exit(be, m);
         return;
     }
@@ -1116,8 +1116,12 @@ static void vop_slowpath(BE *be, const IROp *o, u8 *slow, u8 *mode_guard) {
 static void emit_vop_exit(BE *be, const DeferredExit *m) {
     const IROp *o = m->op;
     Emit *e = be->e;
-    fwd_here(e, m->branch);
-    fwd_here(e, m->mode_guard);
+    if (o->op == IRO_VSTRUCT)
+        second_way(e, m->branch, m->write);
+    else {
+        fwd_here(e, m->branch);
+        fwd_here(e, m->mode_guard);
+    }
     slow_store_dirty(be);
     ei(e, enc_mov(1, 0, 28));                    /* jit_exec1(c, pc, insn) */
     guest_address(be, 1, o->imm2pc);
@@ -1129,7 +1133,8 @@ static void emit_vop_exit(BE *be, const DeferredExit *m) {
     exit_plain(be, o->icnt);
     fwd_here(e, ok);
     slow_reload_clobbered(be);
-    ei(e, enc_ldq(2, 28, (unsigned)OFF_V((u32)o->imm & 31)));
+    if (o->op == IRO_VOP)
+        ei(e, enc_ldq(2, 28, (unsigned)OFF_V((u32)o->imm & 31)));
     b_to(e, m->resume);
 }
 
@@ -1179,6 +1184,35 @@ static void vop_nan_tail_sc(BE *be, const IROp *o, unsigned rd, u32 ftype,
     icount_add(be, 1);
     vop_slowpath(be, o, slow, slow2);
     vop_dst(be, 2, rd);
+}
+
+static void emit_structure(BE *be, const IROp *o) {
+    Emit *e = be->e;
+    u32 insn = (u32)o->imm;
+    unsigned rt = insn & 31, n = o->cc, regs[4];
+    int load = (insn >> 22) & 1;
+    int lane = (insn & (1u << 24)) && ((insn >> 14) & 3) != 3;
+    materialize_flags(be);
+    int base = ra_use(be, o->a);
+    // Lane loads merge into the previous contents. Full loads overwrite
+    // each register, but leave the old values visible at a fault.
+    for (unsigned j = 0; j < n; ++j) {
+        unsigned v = (rt + j) & 31;
+        regs[j] = load && !lane ? vra_map(be, v) : vra_use(be, v);
+    }
+    u8 *miss = probe_data(e, load ? 1 : 2, base, o->aux);
+    ei(e, enc_addr(16, 2, base));
+    // A structure needs consecutive host registers. Only multi-register
+    // forms need the v0-v3 scratch group.
+    if (n > 1 && (!load || lane))
+        for (unsigned j = 0; j < n; ++j) ei(e, enc_vmov16(j, regs[j]));
+    ei(e, (insn & ~0x3ffu) | (16u << 5) | (n == 1 ? regs[0] : 0));
+    if (n > 1 && load)
+        for (unsigned j = 0; j < n; ++j) ei(e, enc_vmov16(regs[j], j));
+    icount_add(be, 1);
+    defer_exit(be, miss, o, 0, 0)->write = !load;
+    if (load)
+        for (unsigned j = 0; j < n; ++j) be->vdirty[(rt + j) & 31] = 1;
 }
 
 static void emit_vop(BE *be, const IROp *o) {
@@ -2478,6 +2512,9 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             emit_mem(be, ir, i);
             break;
         }
+        case IRO_VSTRUCT:
+            emit_structure(be, o);
+            break;
         case IRO_ATOMIC:
             emit_atomic(be, ir, i);
             break;

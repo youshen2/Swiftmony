@@ -181,10 +181,14 @@ static void vectorScan(const char *firmware) {
     u32 code[] = {0x4e010c20, 0x4e040c90, 0x6e208c25, 0x4e209844, 0x6ee71ca3, 0x4e301c71,
                   0x4e32be31, 0x4e083e25, 0x4ddfcdc4, 0x0d40c5c6, 0x5e114020, 0x5e115041,
                   0x5e282887, 0x5e0660a7, 0x4e2848e4, 0x4e286884, 0x4e285880, 0x4e287802,
-                  0x6e75b6b9, 0x2ea4473b, 0x6e25743a, 0x6e6304e9, 0x6e7a2c2a};
+                  0x6e75b6b9, 0x2ea4473b, 0x6e25743a, 0x6e6304e9, 0x6e7a2c2a,
+                  // LD4 and ST4 interleave bytes, then LD1 replaces one 32-bit lane.
+                  0x0cdf01c8, 0x0c9f01e8, 0x4dc481c8};
     pd_fill(&e, code[8]);
     assert(e.op == PD_LD1R);
-    u64 data[] = {0x23456789abcdef01, 0x3412};
+    u8 data[44];
+    for (int i = 0; i < 44; ++i)
+        data[i] = u8(i + 1);
     p.put(Guest::buffer, data, sizeof data);
     p.cpu.v[6].d[1] = ~0ull;
     constexpr u64 pc = 0x20000;
@@ -211,12 +215,16 @@ static void vectorScan(const char *firmware) {
         p.cpu.pc = pc;
         p.cpu.fpsr = 8;
         expected.x[14] = p.cpu.x[14] = Guest::buffer;
+        expected.x[15] = Guest::buffer + 128;
+        p.cpu.x[15] = Guest::buffer + 256;
         for (auto word : code)
             exec_a64(&expected, word);
         p.runSlice(true);
         assert(!p.exception && p.cpu.x[5] == expected.x[5] && p.cpu.x[14] == expected.x[14]);
         assert(!memcmp(p.cpu.v, expected.v, sizeof expected.v));
         assert(p.cpu.fpsr == (8 | (1u << 27)));
+        assert(p.cpu.x[15] == Guest::buffer + 288);
+        assert(!memcmp(p.pointer(Guest::buffer + 256, Read), data + 8, 32));
     }
 }
 

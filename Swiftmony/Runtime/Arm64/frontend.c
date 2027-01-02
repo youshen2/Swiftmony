@@ -874,8 +874,7 @@ static int fe_ldst_extra(IRBlock *ir, u32 insn, u64 pc) {
 /* LD1/ST1 multiple-structure, contiguous forms only (decode.c
  * ldst_vector_multi): whole-register loads/stores of 1-4 consecutive V
  * registers, committing per register exactly like the interpreter's loop
- * (a mid-sequence fault keeps the earlier registers and skips writeback).
- * The de-interleaved LD2/3/4 and single-lane forms stay helpers. */
+ * (a mid-sequence fault keeps the earlier registers and skips writeback). */
 static int fe_ld1(IRBlock *ir, u32 insn, u64 pc) {
     int post;
     if      ((insn & 0xBFBF0000u) == 0x0C000000u) post = 0;
@@ -898,6 +897,48 @@ static int fe_ld1(IRBlock *ir, u32 insn, u64 pc) {
     }
     if (post) {
         if (rm == 31) put_wb(ir, rn, (s64)(nregs * regbytes));
+        else ir_put(ir, IRO_ADD, 1, rsp(rn), rsp(rn), (u8)rm, 0, 0, 0);
+    }
+    return 1;
+}
+
+/* Interleaved registers, individual lanes and replicated elements. Check the
+ * exact span before replay. A split access uses the interpreter's lane order. */
+static int fe_structure(IRBlock *ir, u32 insn, u64 pc) {
+    unsigned post = (insn >> 23) & 1, rm = (insn >> 16) & 31;
+    if ((insn & 0xbe000000u) != 0x0c000000u || (!post && rm)) return 0;
+    unsigned size = (insn >> 10) & 3, n, bytes;
+    if (insn & (1u << 24)) {
+        unsigned scale = (insn >> 14) & 3, s = (insn >> 12) & 1;
+        n = 1 + ((insn >> 21) & 1) + ((insn >> 12) & 2);
+        switch (scale) {
+            case 0: bytes = 1; break;
+            case 1:
+                if (size & 1) return 0;
+                bytes = 2;
+                break;
+            case 2:
+                if (size > 1 || (size && s)) return 0;
+                bytes = 4u << size;
+                break;
+            default:    /* LDnR */
+                if (!(insn & (1u << 22)) || s) return 0;
+                bytes = 1u << size;
+        }
+    } else {
+        unsigned q = (insn >> 30) & 1, op = (insn >> 12) & 15;
+        if ((insn & (1u << 21)) || (!q && size == 3)) return 0;
+        if (op != 0 && op != 4 && op != 8) return 0;
+        n = 4 - op / 4;
+        bytes = 8u << q;
+    }
+    unsigned rn = (insn >> 5) & 31;
+    // Writeback is a separate op after either path succeeds. The helper
+    // also receives the non-indexed word so it never advances Rn twice.
+    ir_put(ir, IRO_VSTRUCT, 0, VREG_ZERO, rsp(rn), 0, (u8)n,
+           insn & ~0x009f0000u, n * bytes)->imm2pc = pc;
+    if (post) {
+        if (rm == 31) put_wb(ir, rn, n * bytes);
         else ir_put(ir, IRO_ADD, 1, rsp(rn), rsp(rn), (u8)rm, 0, 0, 0);
     }
     return 1;
@@ -1541,6 +1582,8 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
                 ir->ninsns++;        /* contiguous LD1/ST1 */
                 return FE_CONT;
             }
+            if (e->op == PD_GENERIC && fe_structure(ir, insn, pc))
+                return FE_CONT;      /* self-counted */
             if (e->op == PD_GENERIC &&
                 (insn & 0x7FFFFC00u) == 0x5AC00000u) {
                 /* RBIT (dp 1-source, opcode 0): strlen's rbit+clz idiom */
@@ -1676,7 +1719,8 @@ static void mark_dead_flags(IRBlock *ir) {
     int flags_live = 1;
     for (int i = ir->n - 1; i >= 0; i--) {
         IROp *o = &ir->ops[i];
-        if (o->op == IRO_CALL1 || o->op == IRO_ATOMIC || (o->op >= IRO_LD && o->op <= IRO_STV)) {
+        if (o->op == IRO_CALL1 || o->op == IRO_ATOMIC || o->op == IRO_VSTRUCT ||
+            (o->op >= IRO_LD && o->op <= IRO_STV)) {
             // A data abort exposes NZCV before any later overwrite in this block.
             flags_live = 1;
             continue;

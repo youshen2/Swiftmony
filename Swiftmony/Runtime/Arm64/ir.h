@@ -130,6 +130,10 @@ enum {
      * No faults. */
     IRO_VOP,
 
+    /* SIMD structures: a = base, cc = register count, aux = bytes touched,
+     * imm = non-writeback instruction. Both hit and fallback count one. */
+    IRO_VSTRUCT,
+
     /* Inline exclusives / LSE atomics / ordered accesses, [base] only (the
      * guest encodings carry no offset). aux = AT_MAKE(kind, szlog, acq, rel);
      * a = base, b = store value / RMW operand, cc = extra source vreg (CAS
