@@ -1503,6 +1503,12 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             break;
         }
 
+        // Predecode checks the exact encodings and the host ISA extensions.
+        case PD_SHA256H: case PD_SHA256H2: case PD_SHA256SU0: case PD_SHA256SU1:
+        case PD_AESE: case PD_AESD: case PD_AESMC: case PD_AESIMC:
+            ir_put(ir, IRO_VOP, 0, VREG_ZERO, VREG_ZERO, VREG_ZERO, 0, insn, VC_CRYPTO)->imm2pc = pc;
+            break;
+
         /* ---- everything else (FP/SIMD arith, system, rare atomics):
          * interpreter helper ---- */
         default: {

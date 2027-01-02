@@ -518,6 +518,12 @@ void pd_fill(PDEnt *e, u32 insn) {
                         case 0x4e040c00: e->op = PD_DUP4S; break;
                         case 0x4e083c00: e->op = PD_UMOVD; break;
                         case 0x5e282800: e->op = PD_SHA256SU0; break;
+#ifdef __ARM_FEATURE_AES
+                        case 0x4e284800: e->op = PD_AESE; break;
+                        case 0x4e285800: e->op = PD_AESD; break;
+                        case 0x4e286800: e->op = PD_AESMC; break;
+                        case 0x4e287800: e->op = PD_AESIMC; break;
+#endif
                         case 0x6e200800: e->op = PD_REV32; break;
                     }
             }
@@ -875,6 +881,12 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_SHA256H2] = &&L_SHA256H2,
         [PD_SHA256SU0] = &&L_SHA256SU0,
         [PD_SHA256SU1] = &&L_SHA256SU1,
+#ifdef __ARM_FEATURE_AES
+        [PD_AESE] = &&L_AESE,
+        [PD_AESD] = &&L_AESD,
+        [PD_AESMC] = &&L_AESMC,
+        [PD_AESIMC] = &&L_AESIMC,
+#endif
         [PD_ADD4S] = &&L_ADD4S,
         [PD_ORR16B] = &&L_ORR16B,
         [PD_AND16B] = &&L_AND16B,
@@ -975,6 +987,16 @@ L_ORR16B:
 L_REV32:
     vst1q_u8(c->v[e->rd].b, vrev32q_u8(vld1q_u8(c->v[e->rn].b))); NEXT;
 #define BYTES(reg) vld1q_u8(c->v[e->reg].b)
+#ifdef __ARM_FEATURE_AES
+L_AESE:
+    vst1q_u8(c->v[e->rd].b, vaeseq_u8(BYTES(rd), BYTES(rn))); NEXT;
+L_AESD:
+    vst1q_u8(c->v[e->rd].b, vaesdq_u8(BYTES(rd), BYTES(rn))); NEXT;
+L_AESMC:
+    vst1q_u8(c->v[e->rd].b, vaesmcq_u8(BYTES(rn))); NEXT;
+L_AESIMC:
+    vst1q_u8(c->v[e->rd].b, vaesimcq_u8(BYTES(rn))); NEXT;
+#endif
 L_AND16B:
     vst1q_u8(c->v[e->rd].b, vandq_u8(BYTES(rn), BYTES(rm))); NEXT;
 L_CMEQ16B:

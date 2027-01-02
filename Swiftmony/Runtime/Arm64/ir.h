@@ -273,6 +273,7 @@ enum {
                              * 53->11 double rounding never diverges), FRECPS/
                              * FRSQRTS, FADDP. a64-only + FEAT_FP16; NaN-gated,
                              * self-counting. */
+    VC_CRYPTO,              /* host-supported SHA-256 and AES instructions */
 };
 
 #define FPMODE_FZ    1u                 /* FPCR.FZ:   single and double */

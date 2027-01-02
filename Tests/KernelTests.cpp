@@ -177,15 +177,24 @@ static void vectorScan(const char *firmware) {
     assert(e.op == PD_GENERIC);
 
     // Byte scan followed by LD1R {v4.2d}, [x14], #8 and LD1R {v6.4h}, [x14].
-    u32 code[] = {0x4e010c20, 0x4e040c90, 0x6e208c25, 0x4e209844, 0x6ee71ca3,
-                  0x4e301c71, 0x4e32be31, 0x4e083e25, 0x4ddfcdc4, 0x0d40c5c6};
+    // Mix two- and three-register SHA-256 and AES forms, including Vd == Vn.
+    u32 code[] = {0x4e010c20, 0x4e040c90, 0x6e208c25, 0x4e209844, 0x6ee71ca3, 0x4e301c71,
+                  0x4e32be31, 0x4e083e25, 0x4ddfcdc4, 0x0d40c5c6, 0x5e114020, 0x5e115041,
+                  0x5e282887, 0x5e0660a7, 0x4e2848e4, 0x4e286884, 0x4e285880, 0x4e287802};
     pd_fill(&e, code[8]);
     assert(e.op == PD_LD1R);
     u64 data[] = {0x23456789abcdef01, 0x3412};
-    p.cpu.x[14] = Guest::buffer;
     p.put(Guest::buffer, data, sizeof data);
     p.cpu.v[6].d[1] = ~0ull;
-    p.cpu.pc = 0x20000;
+    constexpr u64 pc = 0x20000;
+    u32 svc = 0xd4000001;
+    File::Bytes bytes(pageSize);
+    memcpy(bytes.data(), code, sizeof code);
+    memcpy(bytes.data() + sizeof code, &svc, sizeof svc);
+    auto image = std::make_shared<Storage>(std::move(bytes), true);
+    p.vm->install(pc, {pc + pageSize, Read | Execute, false, image, 0, "/system/test"});
+    p.group->clientUntil = p.now() + 1000000;
+    p.cpu.x[8] = 124; // sched_yield
     p.cpu.x[1] = 0x41;
     p.cpu.x[4] = 0x40100401;
     p.cpu.v[1].d[0] = 0x4142004144410041;
@@ -193,12 +202,17 @@ static void vectorScan(const char *firmware) {
     p.cpu.v[7].d[0] = 0xff00ff00ff00ff00;
     p.cpu.v[18].d[1] = 0x0204050801020408;
     CPU expected = p.cpu;
-    for (auto word : code)
-        exec_a64(&expected, word);
-    pd_run(&p.cpu, g.kernel.decoded.get(), reinterpret_cast<const u8 *>(code), &p.exception,
-           std::size(code), p.vm->dtlb(), nullptr, false);
-    assert(!p.exception && p.cpu.x[5] == expected.x[5] && p.cpu.x[14] == expected.x[14]);
-    assert(!memcmp(p.cpu.v, expected.v, sizeof expected.v));
+    // The second visit can enter a native block. Check both against the
+    // single-instruction decoder with the previous results as inputs.
+    for (int i = 0; i < 2; ++i) {
+        p.cpu.pc = pc;
+        expected.x[14] = p.cpu.x[14] = Guest::buffer;
+        for (auto word : code)
+            exec_a64(&expected, word);
+        p.runSlice(true);
+        assert(!p.exception && p.cpu.x[5] == expected.x[5] && p.cpu.x[14] == expected.x[14]);
+        assert(!memcmp(p.cpu.v, expected.v, sizeof expected.v));
+    }
 }
 
 static void interpreterState(const char *firmware) {

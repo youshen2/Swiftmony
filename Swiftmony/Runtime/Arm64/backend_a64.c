@@ -1193,6 +1193,20 @@ static void emit_vop(BE *be, const IROp *o) {
     else if (vclass == VC_FMOVG) { vra_spill(be, rn); vra_spill(be, rd); }
 
     switch (vclass) {
+        case VC_CRYPTO: {
+            // Only the three-register SHA-256 forms encode Rm. Preserve
+            // bits 20:16 of the two-register opcodes, including SHA256SU0.
+            unsigned n = vra_use(be, rn);
+            unsigned d = vra_use(be, rd);
+            u32 w = (insn & ~0x3ffu) | (n << 5) | d;
+            if (!(insn & (1u << 11))) {
+                unsigned m = vra_use(be, rm);
+                w = (w & ~(31u << 16)) | (m << 16);
+            }
+            ei(e, w);
+            be->vdirty[rd] = 1;
+            break;
+        }
         case VC_MOVI: {                          /* pre-expanded pattern */
             unsigned vd = VMOVI_RD(o->aux), q = VMOVI_Q(o->aux);
             unsigned kind = VMOVI_KIND(o->aux);
