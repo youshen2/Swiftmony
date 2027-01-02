@@ -1581,7 +1581,7 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
                 return FE_CONT;      /* inline atomic (not in ninsns) */
             /* The interpreter specializes a few common vector words at
              * predecode time. They use the same native SIMD lowering. */
-            if ((e->op == PD_GENERIC || (e->op >= PD_ADD4S && e->op <= PD_UMOVD)) &&
+            if ((e->op == PD_GENERIC || (e->op >= PD_ADD4S && e->op <= PD_FMOVD)) &&
                 fe_fpsimd(ir, insn, pc))
                 return FE_CONT;      /* inline vector/FP (counted inside) */
             if (e->op == PD_GENERIC &&

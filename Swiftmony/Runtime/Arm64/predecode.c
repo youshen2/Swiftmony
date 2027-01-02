@@ -551,7 +551,13 @@ void pd_fill(PDEnt *e, u32 insn) {
                         case 0x4e209800: e->op = PD_CMEQZ16B; break;
                         case 0x4e010c00: e->op = PD_DUP16B; break;
                         case 0x4e040c00: e->op = PD_DUP4S; break;
-                        case 0x4e083c00: e->op = PD_UMOVD; break;
+                        // FMOV copies bits. The D-to-X form also reads lane zero.
+                        case 0x4e083c00: case 0x9e660000: e->op = PD_UMOVD; break;
+                        case 0x1e260000: e->op = PD_FMOVWS; break;
+                        case 0x1e270000: e->op = PD_FMOVSW; break;
+                        case 0x9e670000: e->op = PD_FMOVDX; break;
+                        case 0x1e204000: e->op = PD_FMOVS; break;
+                        case 0x1e604000: e->op = PD_FMOVD; break;
                         case 0x5e282800: e->op = PD_SHA256SU0; break;
 #ifdef __ARM_FEATURE_AES
                         case 0x4e284800: e->op = PD_AESE; break;
@@ -943,6 +949,11 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_DUP16B] = &&L_DUP16B,
         [PD_DUP4S] = &&L_DUP4S,
         [PD_UMOVD] = &&L_UMOVD,
+        [PD_FMOVWS] = &&L_FMOVWS,
+        [PD_FMOVSW] = &&L_FMOVSW,
+        [PD_FMOVDX] = &&L_FMOVDX,
+        [PD_FMOVS] = &&L_FMOVS,
+        [PD_FMOVD] = &&L_FMOVD,
         [PD_REV32] = &&L_REV32,
 #endif
     };
@@ -1065,6 +1076,16 @@ L_DUP4S:
     vst1q_u32(c->v[e->rd].s, vdupq_n_u32((u32)reg_x(c, e->rn))); NEXT;
 L_UMOVD:
     set_x(c, e->rd, c->v[e->rn].d[0]); NEXT;
+L_FMOVWS:
+    set_x(c, e->rd, c->v[e->rn].s[0]); NEXT;
+L_FMOVSW:
+    c->v[e->rd] = (V128){.d = {(u32)reg_x(c, e->rn), 0}}; NEXT;
+L_FMOVDX:
+    c->v[e->rd] = (V128){.d = {reg_x(c, e->rn), 0}}; NEXT;
+L_FMOVS:
+    c->v[e->rd] = (V128){.d = {c->v[e->rn].s[0], 0}}; NEXT;
+L_FMOVD:
+    c->v[e->rd] = (V128){.d = {c->v[e->rn].d[0], 0}}; NEXT;
 #undef BYTES
 #undef VEC
 #endif

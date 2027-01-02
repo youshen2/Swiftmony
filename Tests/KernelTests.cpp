@@ -189,7 +189,9 @@ static void vectorScan(const char *firmware) {
                   // TBL wraps from V31 to V0 with Rd == Rn == Rm. TBX preserves invalid indices.
                   0x4e1e63de, 0x0e0410c6,
                   // PMULL uses the low halves. PMULL2 aliases each source in turn.
-                  0x0ee2e08d, 0x4ee2e084, 0x4ee2e1a2};
+                  0x0ee2e08d, 0x4ee2e084, 0x4ee2e1a2,
+                  // FMOV X10,D20 then pass through D, S, and W. Narrowing clears high bits.
+                  0x9e66028a, 0x9e67014c, 0x1e60418e, 0x1e2041ce, 0x1e2601cb, 0x1e2703ef};
     pd_fill(&e, code[8]);
     assert(e.op == PD_LD1R);
     u8 data[44];
@@ -228,6 +230,7 @@ static void vectorScan(const char *firmware) {
             exec_a64(&expected, word);
         p.runSlice(true);
         assert(!p.exception && p.cpu.x[5] == expected.x[5] && p.cpu.x[14] == expected.x[14]);
+        assert(p.cpu.x[10] == expected.x[10] && p.cpu.x[11] == expected.x[11]);
         assert(!memcmp(p.cpu.v, expected.v, sizeof expected.v));
         assert(p.cpu.fpsr == (8 | (1u << 27)));
         assert(p.cpu.x[15] == Guest::buffer + 288);
