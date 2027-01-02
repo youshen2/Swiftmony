@@ -85,7 +85,11 @@ struct ImageGroup {
 // Use bounded slots and match the whole key before returning an entry.
 using BlobSize = khronos_ssize_t;
 constexpr BlobSize keySize = 16, maxBlob = 32 << 10;
-NSURL *cacheSlot(const void *key) {
+struct CacheSlot {
+    NSURL *url;
+    NSData *entry;
+};
+CacheSlot cacheSlot(const void *key) {
     static NSURL *root = [] {
         auto manager = NSFileManager.defaultManager;
         auto caches = [manager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
@@ -93,16 +97,28 @@ NSURL *cacheSlot(const void *key) {
         return [manager createDirectoryAtURL:url withIntermediateDirectories:YES attributes:nil error:nil] ?
                url : (NSURL *)nil;
     }();
-    u16 slot;
-    memcpy(&slot, key, sizeof slot);
-    return [root URLByAppendingPathComponent:[NSString stringWithFormat:@"%03x", unsigned(slot & 4095)]];
+    // Preserve the original location and use two other parts of the key
+    // before evicting a program with the same 12-bit prefix.
+    u16 choices[3];
+    memcpy(choices, key, sizeof choices);
+    NSURL *url = nil;
+    for (auto slot : choices) {
+        auto name = [NSString stringWithFormat:@"%03x", unsigned(slot & 4095)];
+        url = [root URLByAppendingPathComponent:name];
+        auto entry = url ? [NSData dataWithContentsOfURL:url] : nil;
+        if (entry.length < keySize)
+            return {url, nil};
+        if (!memcmp(key, entry.bytes, keySize))
+            return {url, entry};
+    }
+    return {url, nil};
 }
 
 void saveBlob(const void *key, BlobSize length, const void *data, BlobSize size) {
     if (length != keySize || size <= 0 || size > maxBlob)
         return;
     @autoreleasepool {
-        auto url = cacheSlot(key);
+        auto url = cacheSlot(key).url;
         if (!url)
             return;
         auto entry = [NSMutableData dataWithBytes:key length:keySize];
@@ -115,10 +131,9 @@ BlobSize readBlob(const void *key, BlobSize length, void *data, BlobSize capacit
     if (length != keySize)
         return 0;
     @autoreleasepool {
-        auto url = cacheSlot(key);
-        NSData *entry = url ? [NSData dataWithContentsOfURL:url] : nil;
+        auto entry = cacheSlot(key).entry;
         auto size = (BlobSize)entry.length - keySize;
-        if (size <= 0 || size > maxBlob || memcmp(key, entry.bytes, keySize))
+        if (size <= 0 || size > maxBlob)
             return 0;
         if (capacity >= size && data)
             memcpy(data, (const u8 *)entry.bytes + keySize, (size_t)size);
