@@ -77,6 +77,11 @@ void displayTests(const char *firmware) {
     bool ready = false;
     pixels->bytes.deferWrite([&] {
         memcpy(dest, sample, sizeof sample);
+        // Cover every opacity, including the last pixel before the padding.
+        for (int a = 0; a < 256; ++a) {
+            dest[(w - 256 + a) * 4] = 129;
+            dest[(w - 256 + a) * 4 + 3] = a;
+        }
         ++copies;
     }, [&] { return ready; });
     auto file = std::make_shared<Descriptor>(File{"/tmp/frame", S_IFREG | 0600, stride * h, {}}, 0, pixels);
@@ -94,6 +99,10 @@ void displayTests(const char *firmware) {
     assert(g.p.wait == Process::Wait::None && !g.p.cpu.x[0] && copies == 1 && state.frames == previous + 1);
     auto row = screen.front->data() + w * 4;
     assert(row[0] == 128 && row[1] == 38 && row[2] == 8 && row[3] == 255);
+    for (int a = 0; a < 256; ++a) {
+        auto pixel = row + (w - 256 + a) * 4;
+        assert(pixel[0] == (129 * a + 127) / 255 && pixel[3] == 255);
+    }
     frame.count = 2;
     frame.layers[1] = layer;
     layer.image.fd = -1;

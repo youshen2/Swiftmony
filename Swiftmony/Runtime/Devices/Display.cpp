@@ -104,7 +104,24 @@ int bound(s64 n, int max) { return (int)std::clamp<s64>(n, 0, max); }
 // guest buffers whose stride includes padding after the last pixel.
 void copyRow(u8 *dest, const u8 *source, int width, bool straightAlpha) {
     if (straightAlpha) {
-        for (int x = 0; x < width; ++x) {
+        int x = 0;
+#if defined(__aarch64__)
+        for (; x + 16 <= width; x += 16) {
+            auto rgba = vld4q_u8(source + 4 * x);
+            auto alpha = rgba.val[3];
+            for (int c = 0; c < 3; ++c) {
+                auto channel = rgba.val[c];
+                auto lo = vmull_u8(vget_low_u8(channel), vget_low_u8(alpha));
+                auto hi = vmull_high_u8(channel, alpha);
+                // Round twice by 256 to compute round(channel * alpha / 255).
+                auto result = vraddhn_u16(lo, vrshrq_n_u16(lo, 8));
+                rgba.val[c] = vraddhn_high_u16(result, hi, vrshrq_n_u16(hi, 8));
+            }
+            rgba.val[3] = vdupq_n_u8(255);
+            vst4q_u8(dest + 4 * x, rgba);
+        }
+#endif
+        for (; x < width; ++x) {
             auto pixel = source + 4 * x;
             for (int c = 0; c < 3; ++c) {
                 // Exact rounded division by 255 for an 8-bit channel product.
