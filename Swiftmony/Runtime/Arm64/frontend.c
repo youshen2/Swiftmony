@@ -1583,14 +1583,12 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
                     break;
                 }
                 if ((insn & 0xFFFFFFE0u) == 0xD50B7420u) {   /* DC ZVA */
-                    /* Zero 64 bytes at Xt & ~63 — glibc memset's bulk path.
-                     * Eight 8-byte zero stores mirror sysreg.c's mem_write
-                     * loop (same order, same first-fault stop), and the
-                     * inline write probes keep the SMC coherence rules. */
+                    /* A 64-byte aligned cache line fits in one guest page.
+                     * Keep the normal write checks and pair the zero stores. */
                     ir_put(ir, IRO_ANDI, 1, VREG_TMP2, rx(rt), 0, 0,
                            ~63ULL, 0);
-                    for (int zi = 0; zi < DCZVA_STORES; zi++)
-                        put_st(ir, VREG_TMP2, 8 * zi, VREG_ZERO, 3, pc);
+                    for (int zi = 0; zi < DCZVA_STORES; zi += 2)
+                        put_stp(ir, VREG_TMP2, 8 * zi, 31, 31, 3, pc);
                     break;
                 }
                 if ((insn & 0xFFFFF0FFu) == 0xD50330DFu)     /* ISB */

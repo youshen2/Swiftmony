@@ -731,6 +731,11 @@ static unsigned access_op(const IROp *o) {
     return MDESC_IS64(o->aux) ? 2 : 3;
 }
 
+/* STR and STP interpret register 31 in the data field as XZR/WZR. */
+static int store_source(BE *be, int v) {
+    return v == VREG_ZERO ? 31 : ra_use(be, v);
+}
+
 /* SIMD B,H,S,D,Q use the integer size bits, with a separate Q bit. */
 static u32 vector_access(unsigned szl) {
     return 0x04000000u | (szl == 4 ? 0x00800000u : 0);
@@ -754,7 +759,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
 
     materialize_flags(be);                        /* the slow path can call C */
     int hb = -1;
-    if (o->op == IRO_ST) hb = ra_use(be, o->b);   /* store operand */
+    if (o->op == IRO_ST) hb = store_source(be, o->b);
     int ha = ra_use(be, o->a);                    /* base */
 
     unsigned va = data_address(e, ha, (s64)o->imm);
@@ -805,7 +810,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
             regs[t] = p->op == IRO_STV ? vra_use(be, vn) : vra_map(be, vn);
         } else if (p->op == IRO_ST) {
             write = 1;
-            regs[t] = ra_use(be, p->b);
+            regs[t] = store_source(be, p->b);
         } else {
             regs[t] = p->dst == VREG_ZERO ? -1 : ra_map_clean(be, p->dst);
         }
@@ -2003,7 +2008,7 @@ static void emit_stack(BE *be, const IROp *o) {
         int hv = load ? vra_def(be, vn) : vra_use(be, vn);
         op = enc_ldst0(szl & 3, load, hv, addr) | vector_access(szl);
     } else {
-        int rt = o->op == IRO_LD ? ra_def(be, o->dst) : ra_use(be, o->b);
+        int rt = o->op == IRO_LD ? ra_def(be, o->dst) : store_source(be, o->b);
         op = enc_ldst0(szl, access_op(o), rt, addr);
     }
     ei(e, op | ((d >> szl) << 10));
