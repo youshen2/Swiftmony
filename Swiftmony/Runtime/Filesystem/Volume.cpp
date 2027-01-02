@@ -284,10 +284,11 @@ static bool e_packed(Job &j, const Node &n, Out &o) {
             BAD("a damaged piece");
         return emit(out);
     };
-    // A compressed extent may begin before the first page of a range.
-    // Look back at most one supported extent, skipping unrelated data blocks.
-    u64 begin = o.offset > sizeof out ? (o.offset - sizeof out) >> 12 : 0;
-    for (u64 k = begin; k < total; k++) {
+    // Seek back from the requested page to the extent containing the
+    // first byte, then walk forward. Bound the search by the LZ4 buffer.
+    u64 earliest = o.offset > sizeof out ? (o.offset - sizeof out) >> 12 : 0;
+    u64 k = o.offset >> 12;
+    while (k < total) {
         u32 type, ofs, b = 0;
         if (full) {
             u64 p = base + k * 8;
@@ -342,13 +343,20 @@ static bool e_packed(Job &j, const Node &n, Out &o) {
                 b += nb;
             }
         }
-        if (type == 2)
-            continue;
-        if (type == 3 || ofs >= 4096)
+        if (type == 3 || (type != 2 && ofs >= 4096))
             BAD("a kind of piece that is not known here");
         u64 at = (k << 12) + ofs;
-        if (!have && (begin ? at > o.offset : at != 0))
+        if (!have && (type == 2 || at > o.offset)) {
+            if (k == earliest)
+                BAD("the start is missing");
+            --k;
+            continue;
+        }
+        if (!k && at)
             BAD("the start is missing");
+        ++k;
+        if (type == 2)
+            continue;
         if (!flush(at))
             return false;
         if (o.len == o.cap)
