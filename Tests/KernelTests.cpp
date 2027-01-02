@@ -973,6 +973,10 @@ static void binderPriority(const char *firmware) {
     constexpr u64 lock = Guest::buffer + 512;
     Guest::call(server, 98, lock, 128, server.get<u32>(lock));
     assert(server.wait == Process::Wait::Futex && !peer.deferForInput(1));
+    peer.servedFutex = peer.group->foregroundFutexGeneration;
+    assert(peer.deferForInput(1) && Guest::call(peer, 98, lock, 129, 1) == 1);
+    Guest::call(server, 98, lock, 128, server.get<u32>(lock));
+    assert(!peer.deferForInput(1));
     assert(Guest::call(peer, 98, lock, 129, 1) == 1 && peer.deferForInput(1));
     auto &child = *g.kernel.tasks.at((int)Guest::call(server, 220, 17));
     assert(child.effectiveNice() == 5 && !child.binderPriority.foreground);

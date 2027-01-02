@@ -318,6 +318,7 @@ s64 Process::futexCall() {
         // Keep the waiter's priority stable until the matching wakeup.
         binderPriority.foreground = true;
         ++group->foregroundFutexWaiters;
+        ++group->foregroundFutexGeneration;
     }
     return suspend(Wait::Futex, duration);
 }

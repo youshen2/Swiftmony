@@ -327,6 +327,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     if (p.wait == Process::Wait::None && p.yieldReason == Process::Yield::None) {
                         p.backgroundUntil = roundStart + 200'000'000;
                         p.backgroundElapsed = elapsed + 4 * period;
+                        p.servedFutex = p.group->foregroundFutexGeneration;
                     } else
                         p.backgroundUntil = 0;
                     instructions += p.cpu.icount - p.sliceStart;

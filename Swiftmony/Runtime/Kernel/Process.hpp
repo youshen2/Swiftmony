@@ -159,6 +159,7 @@ struct Process : Machine {
     Yield yieldReason = Yield::None;
     bool suspending = false;
     u64 backgroundUntil = 0, backgroundElapsed = 0;
+    unsigned servedFutex = 0;
     Futex futex;
     Kernel::FutexQueue::iterator futexWaiter{};
     u32 futexMask = ~0u;
@@ -199,10 +200,11 @@ struct Process : Machine {
         return it != kernel->tasks.end() && !it->second->exited && now() < it->second->topAppUntil;
     }
     bool deferForInput(u64 tick) const {
-        // A synchronous UI request can block on a lock held by another
-        // thread in the service. Give that thread a chance to release it.
+        // A new foreground wait lets each worker run a full slice to release
+        // the lock. A single long wait must not keep every worker boosted.
         return tick < backgroundUntil && kernel->elapsed < backgroundElapsed && kernel->interacting(tick) &&
-               !foregroundRequest() && !group->foregroundFutexWaiters && effectiveNice() >= -20 &&
+               !foregroundRequest() && effectiveNice() >= -20 &&
+               (!group->foregroundFutexWaiters || servedFutex == group->foregroundFutexGeneration) &&
                (!rendering() || graphicsWorker());
     }
     u64 quantum(bool interactive = false) const {

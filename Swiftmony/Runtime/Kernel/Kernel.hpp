@@ -78,13 +78,13 @@ struct Group {
     std::map<int, int> timerSignals;
     std::shared_ptr<Graphics> graphics;
     bool handlesInputOrDisplay = false, submitsFrames = false;
-    unsigned foregroundFutexWaiters = 0;
+    unsigned foregroundFutexWaiters = 0, foregroundFutexGeneration = 0;
     u64 clientUntil = 0;
     bool drivesUI() const { return graphics || handlesInputOrDisplay; }
     void resetUI() {
         graphics.reset();
         handlesInputOrDisplay = submitsFrames = false;
-        foregroundFutexWaiters = 0;
+        foregroundFutexWaiters = foregroundFutexGeneration = 0;
         clientUntil = 0;
     }
 };
