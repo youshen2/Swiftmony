@@ -102,6 +102,40 @@ static void contacts(const char *firmware) {
     assert(!p.deferForInput(tick) && !worker.deferForInput(tick));
 }
 
+// libinput waits for reports and /dev/input hotplug in the same set.
+static void inputWaits(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto &other = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x500 | 17));
+    constexpr auto addr = Guest::buffer;
+    auto watch = Guest::call(p, 26, 0x800);
+    assert(Guest::call(p, 27, watch, g.text("/dev/input"), 0x300) > 0);
+    auto set = Guest::call(p, 20), counter = Guest::call(p, 19);
+    auto fd = Guest::call(p, 56, -100, g.text("/dev/input/event0"), 0x800);
+    u64 entry[] = {0x80000001, 1};
+    p.put(addr, entry, sizeof entry);
+    assert(Guest::call(p, 21, set, 1, watch, addr) == 0);
+    entry[1] = 2;
+    p.put(addr, entry, sizeof entry);
+    assert(Guest::call(p, 21, set, 1, fd, addr) == 0);
+    Guest::call(p, 22, set, addr, 1, -1);
+    assert(Guest::call(other, 64, counter, addr, 8) == 8 && p.waitRevision == p.waitToken());
+    sm_device_keyboard(&g.device, true);
+    g.kernel.deliverInput();
+    assert(p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.cpu.x[0] == 1 && p.get<u64>(addr + 8) == 1);
+    Guest::call(p, 22, set, addr, 1, -1);
+    sm_device_touch(&g.device, .5, .5, true);
+    g.kernel.deliverInput();
+    assert(p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.cpu.x[0] == 1 && p.get<u64>(addr + 8) == 2);
+    sm_device_keyboard(&g.device, false);
+    g.kernel.deliverInput();
+    assert(Guest::call(p, 22, set, addr, 1, 0) == 1 && p.get<u64>(addr + 8) == 1);
+}
+
 static void keyboard(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -203,6 +237,7 @@ static void mouse(const char *firmware) {
 
 void inputTests(const char *firmware) {
     contacts(firmware);
+    inputWaits(firmware);
     keyboard(firmware);
     mouse(firmware);
 }

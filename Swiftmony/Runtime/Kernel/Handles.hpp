@@ -1,5 +1,6 @@
 #pragma once
 #include "../Filesystem/Scratch.hpp"
+#include "EventSource.hpp"
 #include <deque>
 #include <set>
 
@@ -22,13 +23,6 @@ struct Packet {
     Credential sender{};
     std::vector<GuestHandle> files;
     size_t offset = 0;
-};
-// A blocked epoll reader retains only the wakeup counters. Retaining the
-// endpoint itself would hide the last close from its peer.
-struct EventSource {
-    uint64_t revision = 0, readEdge = 0, writeEdge = 0;
-    void readable() { readEdge = ++revision; }
-    void writable() { writeEdge = ++revision; }
 };
 struct Endpoint {
     int type;
@@ -78,6 +72,7 @@ struct FileNotifications {
         GuestHandle file;
     };
     std::deque<Record> records;
+    std::shared_ptr<EventSource> activity = std::make_shared<EventSource>();
     int fanFlags = -1, fileFlags = 0;
     bool report(Process &source, const std::string &path, const std::string &parent, uint32_t mode, uint32_t event);
     void enqueue(int id, uint32_t mask, uint32_t cookie = 0, const std::string &name = {});

@@ -13,8 +13,10 @@ void FileNotifications::enqueue(int id, u32 mask, u32 cookie, const std::string 
     memcpy(record.data(), header, sizeof header);
     if (size)
         memcpy(record.data() + 16, name.c_str(), name.size() + 1);
-    if (records.empty() || records.back().bytes != record)
+    if (records.empty() || records.back().bytes != record) {
         records.push_back({std::move(record), {}});
+        activity->readable();
+    }
 }
 
 void Process::notify(const std::string &path, u32 mode, u32 event, u32 cookie) {

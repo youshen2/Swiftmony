@@ -24,6 +24,10 @@ struct Interval {
 };
 
 std::shared_ptr<EventSource> pollSource(const Descriptor &file) {
+    if (file.input)
+        return file.input->activity;
+    if (file.notifications)
+        return file.notifications->activity;
     if (file.socket && !file.socket->internet)
         return file.socket->activity;
     if (file.events && (file.file.path == "eventfd" || file.file.path == "timerfd"))
@@ -61,14 +65,7 @@ u32 watchEvents(Watch &watch, const GuestHandle &file, u32 ready, bool consume) 
     if (!(watch.events & 0x80000000))
         return found;
     watch.last &= found;
-    if (auto &input = file->input) {
-        // Every SYN_REPORT wakes evdev readers, even if the queue was
-        // drained and refilled between waits. Each watch consumes its own edge.
-        if (input->reports != watch.observed)
-            watch.last &= ~In;
-        if (consume)
-            watch.observed = input->reports;
-    } else if (auto source = pollSource(*file)) {
+    if (auto source = pollSource(*file)) {
         if (source->readEdge > watch.observed)
             watch.last &= ~In;
         if (source->writeEdge > watch.observed)

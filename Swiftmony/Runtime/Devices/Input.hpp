@@ -1,5 +1,6 @@
 #pragma once
-#include <cstdint>
+#include "../Kernel/EventSource.hpp"
+#include <memory>
 #include <deque>
 
 struct InputStream {
@@ -10,7 +11,7 @@ struct InputStream {
     };
     static_assert(sizeof(Event) == 24);
     std::deque<Event> queue;
-    uint64_t reports = 0;
+    std::shared_ptr<EventSource> activity = std::make_shared<EventSource>();
     int index = 0;
     bool disconnected = false;
     int clock = 0;

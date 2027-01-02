@@ -156,8 +156,10 @@ void Kernel::deliverInput() {
         fs.emitUevent(path + "/uevent", "remove");
         root.notify(node, S_IFCHR, 0x200);
         for (auto &weak : inputs)
-            if (auto input = weak.lock(); input && input->index == index)
+            if (auto input = weak.lock(); input && input->index == index) {
                 input->disconnected = true;
+                ++input->activity->revision;
+            }
         if (index == 2) {
             d.openingKeys.reset();
             d.typing.clear();
@@ -301,7 +303,8 @@ void Kernel::deliverInput() {
                 }
             }
             send(0, 0, 0);
-            ++input->reports;
+            // Each SYN_REPORT wakes evdev readers, even with unread events.
+            input->activity->readable();
         }
     }
     ++revision;

@@ -130,5 +130,6 @@ bool FileNotifications::report(Process &p, const std::string &path, const std::s
     }
     memcpy(record.bytes.data(), &meta, sizeof meta);
     records.push_back(std::move(record));
+    activity->readable();
     return true;
 }
