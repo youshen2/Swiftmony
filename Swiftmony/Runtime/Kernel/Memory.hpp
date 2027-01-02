@@ -35,15 +35,12 @@ struct AddressSpace {
     Resident residentKiB;
     explicit AddressSpace(Resident usage = std::make_shared<u64>())
         : residentKiB(std::move(usage)), cache(A64_DTLB_ENTRIES), alternate(A64_DTLB_ENTRIES), fast(A64_DTLB_ENTRIES) {}
+    // Keep the payload in the 4 KiB allocation class. On the simulator,
+    // even one extra pointer moves it into the 5 KiB class.
     struct alignas(16) Page {
         u8 data[pageSize];
-        Resident usage;
-        Page(const Resident &count, const u8 *source) : usage(count) {
-            memcpy(data, source, pageSize);
-            *usage += pageSize / 1024;
-        }
-        ~Page() { *usage -= pageSize / 1024; }
     };
+    std::shared_ptr<Page> copyPage(const u8 *source) const;
     std::map<u64, Region> regions;
     std::map<u64, std::shared_ptr<Page>> modified;
     bool privateBarrier = false;

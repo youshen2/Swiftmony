@@ -180,6 +180,17 @@ bool AddressSpace::protect(u64 at, u64 end, int protection) {
     return true;
 }
 
+std::shared_ptr<AddressSpace::Page> AddressSpace::copyPage(const u8 *source) const {
+    auto page = new Page;
+    memcpy(page->data, source, pageSize);
+    *residentKiB += pageSize / 1024;
+    // Hold the counter in the shared control block, including after fork.
+    return {page, [usage = residentKiB](Page *p) {
+        *usage -= pageSize / 1024;
+        delete p;
+    }};
+}
+
 u8 *AddressSpace::translate(u64 base, int prot, size_t index) {
     auto &slot = cache[index];
     auto &other = alternate[index];
@@ -214,7 +225,7 @@ u8 *AddressSpace::translate(u64 base, int prot, size_t index) {
     if (page != modified.end()) {
         auto &frame = page->second;
         if ((prot & Write) && frame.use_count() > 1)
-            frame = std::make_shared<Page>(residentKiB, frame->data);
+            frame = copyPage(frame->data);
         return publish({base, frame.use_count() == 1 ? r.protection : r.protection & ~Write,
                         bool(r.protection & Write), frame->data, nullptr});
     }
@@ -245,6 +256,6 @@ u8 *AddressSpace::translate(u64 base, int prot, size_t index) {
         return publish(entry);
     }
     auto &data = modified[base];
-    data = std::make_shared<Page>(residentKiB, source);
+    data = copyPage(source);
     return publish({base, r.protection, true, data->data, nullptr});
 }
