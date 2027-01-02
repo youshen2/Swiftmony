@@ -57,6 +57,11 @@ static void sharedPages(const char *firmware) {
     child.put(Guest::buffer, "child", 6);
     assert(g.kernel.freeKiB() + pageSize / 1024 == available);
     assert(p.stringAt(Guest::buffer) == "parent" && child.stringAt(Guest::buffer) == "child");
+    assert(Guest::call(child, 233, Guest::buffer, 1, 8) == 0); // MADV_FREE rounds up to a page
+    assert(g.kernel.freeKiB() == available && child.get<int>(Guest::buffer) == 0);
+    assert(Guest::call(child, 233, dest, pageSize, 8) == 0 && p.stringAt(src) == "shared");
+    child.put(dest, "new", 4);
+    assert(child.stringAt(dest) == "new" && p.stringAt(dest) == "replaced");
     child.terminate(0, true);
     g.kernel.reap();
     assert(g.kernel.freeKiB() == available);
@@ -81,6 +86,9 @@ static void translations(const char *firmware) {
     assert(p.get<int>(b) == 0 && p.stringAt(a) == "first");
     assert(Guest::call(p, 215, a, pageSize) == 0);
     assert(!p.pointer(a, Read) && p.pointer(b, Write));
+    assert(Guest::call(p, 233, a, pageSize, 8) == -12); // hole
+    assert(Guest::call(p, 222, a, pageSize, Read | Write, 0x31, -1) == a); // shared anonymous
+    assert(Guest::call(p, 233, a, pageSize, 8) == -22);
 }
 
 static void mappedResize(const char *firmware) {
@@ -97,6 +105,7 @@ static void mappedResize(const char *firmware) {
     constexpr auto slot = a / pageSize % A64_DTLB_ENTRIES;
     assert(Guest::call(p, 222, a, pageSize, Read | Write, 0x11, fd) == a);
     assert(Guest::call(p, 222, b, pageSize, Read, 0x12, fd) == b);
+    assert(Guest::call(p, 233, b, pageSize, 8) == -22); // private file mapping
     auto child = p.vm->fork();
     *child->pointer(a, Write) = 42;
     assert(p.get<u8>(a) == 42 && p.get<u8>(b) == 42);

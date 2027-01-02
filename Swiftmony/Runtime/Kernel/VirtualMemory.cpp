@@ -15,6 +15,8 @@ s64 Process::memoryCall() {
         }
         return space.heap;
     }
+    if (x[8] == 233 && !length)
+        return address % pageSize ? -22 : 0;
     if (!length || address >= lastAddress || length > lastAddress - address)
         return -22;
     auto end = up(address + length);
@@ -120,9 +122,27 @@ s64 Process::memoryCall() {
     case 227:
         return 0; // Shared file mappings are coherent without a writeback pass.
     case 233:
-        if (x[2] == 4) {
-            space.invalidate(address, end);
-            space.modified.discard(address, end);
+        if (x[2] == 4 || x[2] == 8) { // MADV_DONTNEED / MADV_FREE
+            // Guest pages have no swap queue. Reclaim MADV_FREE pages
+            // immediately and let the next access fault in zeroes.
+            bool gap = false;
+            auto it = space.regions.upper_bound(address);
+            if (it != space.regions.begin() && std::prev(it)->second.end > address)
+                --it;
+            while (address < end && it != space.regions.end() && it->first < end) {
+                auto &r = it->second;
+                if (x[2] == 8 && (r.shared || r.file))
+                    return -22;
+                if (it->first > address)
+                    gap = true;
+                auto start = std::max(address, it->first);
+                address = std::min(end, r.end);
+                space.invalidate(start, address);
+                space.modified.discard(start, address);
+                ++it;
+            }
+            if (gap || address < end)
+                return -12;
         }
         return 0;
     }
