@@ -44,12 +44,13 @@ U64 timestamp() {
 }
 U64 period() { return 1000000000ULL / display.mode.frequency; }
 void *clockThread(void *) {
+    U32 sequence = 0;
     for (;;) {
         Time interval{0, (long)period()};
         nanosleep(&interval, nullptr);
         auto cb = __atomic_load_n(&display.callback, __ATOMIC_ACQUIRE);
         if (cb && __atomic_load_n(&display.enabled, __ATOMIC_ACQUIRE))
-            cb(0, timestamp(), display.user);
+            cb(++sequence, timestamp(), display.user);
     }
 }
 bool begin() {
@@ -117,7 +118,7 @@ void append(Frame &frame, Window &w) {
 EXPORT int InitDisplay(U32 dev) { return !dev && begin() ? Success : Failure; }
 EXPORT int DeinitDisplay(U32) {
     if (display.initialized) {
-        display.enabled = false;
+        __atomic_store_n(&display.enabled, false, __ATOMIC_RELEASE);
         for (auto &w : display.windows) {
             if (w.used || &w == display.windows)
                 drop(w);
