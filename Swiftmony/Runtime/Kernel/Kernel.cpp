@@ -320,7 +320,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     activeCPU = nullptr;
                     // Defer only after an entire CPU slice. Resume after four
                     // guest refreshes or 200 ms of host time, whichever is first.
-                    if (p.wait == Process::Wait::None && !p.yielded) {
+                    if (p.wait == Process::Wait::None && p.yieldReason == Process::Yield::None) {
                         p.backgroundUntil = roundStart + 200'000'000;
                         p.backgroundElapsed = elapsed + 4 * period;
                     } else

@@ -113,7 +113,7 @@ s64 Process::cloneTask() {
     if (flags & 0x4000)
         vforkChild = id;
     kernel->tasks.emplace(id, std::move(child));
-    yielded = true;
+    yieldReason = Yield::Clone;
     return id;
 }
 

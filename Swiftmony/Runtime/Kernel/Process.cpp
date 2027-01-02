@@ -231,12 +231,12 @@ void Process::log(const std::string &s) {
 
 void Process::runSlice(bool interactive) {
     u32 insn = 0;
-    yielded = false;
+    yieldReason = Yield::None;
     fpcr_host_sync(cpu.fpcr);
     fpsr_clear();
     u64 limit = cpu.icount + quantum(interactive);
     bool foreground = interactive && rendering();
-    while (!exited && wait == Wait::None && cpu.icount < limit && !yielded) {
+    while (!exited && wait == Wait::None && cpu.icount < limit && yieldReason == Yield::None) {
         if (interrupted && cpu.pc == signalReturnPC) {
             auto count = cpu.icount;
             cpu = *interrupted;

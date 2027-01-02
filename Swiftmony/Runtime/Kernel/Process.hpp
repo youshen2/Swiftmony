@@ -152,7 +152,9 @@ struct Process : Machine {
         u64 size = 0;
         bool active(u64 sp) const { return base && sp >= base && sp - base < size; }
     } signalStack;
-    bool yielded = false, suspending = false;
+    enum class Yield : u8 { None, Clone, Voluntary };
+    Yield yieldReason = Yield::None;
+    bool suspending = false;
     u64 backgroundUntil = 0, backgroundElapsed = 0;
     Futex futex;
     Kernel::FutexQueue::iterator futexWaiter{};
@@ -176,10 +178,12 @@ struct Process : Machine {
     bool graphicsWorker() const {
         if (tid == pid || !group->graphics || graphicsContext || group->handlesInputOrDisplay)
             return false;
-        // A futex can put the UI thread behind its own worker pool, e.g.
-        // during garbage collection. Let those workers finish at full speed.
+        // The UI thread can wait for its own worker pool on a futex or in
+        // a sched_yield loop during garbage collection. Let the workers
+        // finish in either case. A clone also ends a slice, independently.
         auto leader = kernel->tasks.find(pid);
-        return leader == kernel->tasks.end() || leader->second->wait != Wait::Futex;
+        return leader == kernel->tasks.end() ||
+               (leader->second->wait != Wait::Futex && leader->second->yieldReason != Yield::Voluntary);
     }
     bool deferForInput(u64 tick) const {
         // A synchronous UI request can block on a lock held by another

@@ -78,6 +78,9 @@ static void contacts(const char *firmware) {
     worker.priority = 1;
     assert(!worker.deferForInput(tick));
     worker.priority = 0;
+    // A collector can also spin on sched_yield until the workers catch up.
+    assert(Guest::call(p, 124) == 0);
+    assert(!worker.deferForInput(tick) && worker.quantum(true) == p.quantum());
     auto first = slots();
     assert(first[0] >= 0 && first[1] == -1 && first[3] >= 0 && first[0] != first[3]);
     assert(Guest::call(p, 29, fd, 0x80184540, addr) == 0);

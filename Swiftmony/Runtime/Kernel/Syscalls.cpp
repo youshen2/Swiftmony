@@ -1224,7 +1224,7 @@ s64 Process::syscall() {
     case 275:
         return schedulingCall();
     case 124:
-        yielded = true;
+        yieldReason = Yield::Voluntary;
         return 0;
     case 125:
     case 126:
