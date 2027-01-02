@@ -1707,6 +1707,7 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
     ir->ninsns = 0;
     u32 guest_n = 0, guards = 0;
     u64 p = pc;
+    PDEnt *slots = pd_page(cache, pc);
     if (max_insns == 0 || max_insns > JIT_MAX_BLOCK_INSNS)
         max_insns = JIT_MAX_BLOCK_INSNS;
     for (;;) {
@@ -1719,7 +1720,7 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
             break;
         }
         int first = ir->n;
-        int r = fe_insn(ir, pd_lookup(cache, insn), p);
+        int r = fe_insn(ir, pd_lookup(slots, p, insn), p);
         guest_n++;
         p += 4;
         if (r == FE_END) {

@@ -615,6 +615,7 @@ static inline bool pd_write128(CPU *c, DataTLB dtlb, u64 va, const V128 *value) 
 u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 limit,
            DataTLB dtlb, BranchHistory *history) {
     const u64 fetchPageBase = c->pc & ~4095ULL;
+    PDEnt *slots = pd_page(cache, fetchPageBase);
     /* Range default + per-id overrides: the override is the point. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverride-init"
@@ -839,11 +840,14 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
     u32 insn;
     u64 pc = c->pc, count = c->icount, current;
 
+/* Give each expansion a distinct, instruction-free compiler barrier.
+ * Otherwise Clang folds most handler tails into one indirect branch. */
 #define DISPATCH do { \
         current = pc; \
-        memcpy(&insn, page + (pc - fetchPageBase), 4); \
+        memcpy(&insn, page + (pc & 4092), 4); \
         pc += 4; \
-        e = pd_lookup(cache, insn); \
+        e = pd_lookup(slots, current, insn); \
+        __asm__ volatile("" :: "i"(__COUNTER__)); \
         goto *pd_tab[e->op]; \
     } while (0)
 

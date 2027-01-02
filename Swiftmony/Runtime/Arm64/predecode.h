@@ -160,10 +160,14 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
  * operands; PD_GENERIC when unrecognized). Also the JIT frontend's decoder. */
 void pd_fill(PDEnt *e, u32 insn);
 
-/* Mix high opcode bits with low register bits. Identical words at different
- * PCs share decoding, including branches whose offsets are still relative. */
-static inline const PDEnt *pd_lookup(PDEnt *cache, u32 insn) {
-    PDEnt *e = &cache[(insn * 0x9e3779b9u) >> (32 - PD_BITS)];
+/* Hash once per code page and place sequential decodes next to each other.
+ * Always compare the actual word, even after a remap or a hash collision. */
+static inline PDEnt *pd_page(PDEnt *cache, u64 pc) {
+    u64 hash = (pc >> 12) * 0x9e3779b97f4a7c15ULL;
+    return cache + ((hash >> (64 - PD_BITS)) & ~1023u);
+}
+static inline const PDEnt *pd_lookup(PDEnt *slots, u64 pc, u32 insn) {
+    PDEnt *e = &slots[(pc & 4092) >> 2];
     if (__builtin_expect(e->insn != insn, 0)) pd_fill(e, insn);
     return e;
 }
