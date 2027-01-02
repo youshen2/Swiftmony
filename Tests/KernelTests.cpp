@@ -479,6 +479,25 @@ static void chainedPages(const char *firmware) {
     }
 }
 
+static void activityRecognition(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr auto addr = Guest::buffer;
+    p.uid = p.gid = 3034;
+    p.capabilities[0] = 0;
+    auto fd = Guest::call(p, 56, -100, g.text("/dev/ar"), 2);
+    assert(fd >= 0 && Guest::call(p, 63, fd, addr, 1024) == 4);
+    assert(p.get<u32>(addr) == 0 && Guest::call(p, 63, fd, addr, 1024) == 0);
+
+    auto events = Guest::call(p, 198, 16, 3 | 04000, 16);
+    u32 endpoint[] = {16, 0x20000u | u32(p.pid), 0};
+    p.put(addr, endpoint, sizeof endpoint);
+    assert(Guest::call(p, 200, events, addr, sizeof endpoint) == 0);
+    assert(Guest::call(p, 29, fd, 0x464cfff4, addr + 4) == 0);
+    assert(p.table->get(fd)->activityPort == endpoint[1]);
+    assert(Guest::call(p, 207, events, addr, 128) == -11);
+}
+
 static void motionHub(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -1108,6 +1127,7 @@ int main(int argc, char **argv) {
     interpreterState(argv[1]);
     executableImages(argv[1]);
     chainedPages(argv[1]);
+    activityRecognition(argv[1]);
     motionHub(argv[1]);
     watchdog(argv[1]);
     eventWaits(argv[1]);

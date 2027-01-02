@@ -98,6 +98,7 @@ struct Descriptor {
     std::shared_ptr<FileNotifications> notifications;
     std::shared_ptr<InputStream> input;
     std::shared_ptr<MotionHub> motion;
+    uint32_t activityPort = 0; // Generic Netlink destination for /dev/ar
     std::shared_ptr<VideoDecoder> decoder;
     std::shared_ptr<AudioOutput> audio;
     std::shared_ptr<MountNamespace> mountNamespace;

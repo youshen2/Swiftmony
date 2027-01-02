@@ -115,12 +115,14 @@ struct Scratch {
         nodes["/dev/swiftmony/video"] = makeNode(S_IFCHR | 0660);
         nodes["/dev/swiftmony/audio"] = makeNode(S_IFCHR | 0660);
         nodes["/dev/swiftmony/keys"] = makeNode(S_IFCHR | 0400);
-        auto watchdog = makeNode(S_IFCHR | 0660);
-        watchdog->uid = watchdog->gid = 1100;
-        nodes["/dev/watchdog"] = watchdog;
-        auto motion = makeNode(S_IFCHR | 0660);
-        motion->uid = motion->gid = 3033; // sensor_host
-        nodes["/dev/motionhub"] = motion;
+        auto device = [&](const char *path, unsigned owner) {
+            auto node = makeNode(S_IFCHR | 0660);
+            node->uid = node->gid = owner;
+            nodes[path] = std::move(node);
+        };
+        device("/dev/watchdog", 1100);
+        device("/dev/motionhub", 3033); // sensor_host
+        device("/dev/ar", 3034);        // vibrator_host
         inputDevices();
         powerDevices();
         nodes["/sys/devices/system/cpu"] = makeNode(S_IFDIR | 0755);

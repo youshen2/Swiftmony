@@ -133,7 +133,7 @@ s64 Process::filesCall() {
             d->bytes = std::make_shared<Storage>(scratch->available);
         if (d->file.path == "/dev/motionhub")
             d->motion = std::make_shared<MotionHub>();
-        if (d->motion || d->file.path == "/dev/watchdog") {
+        if (d->motion || d->file.path == "/dev/ar" || d->file.path == "/dev/watchdog") {
             auto &node = *d->inode;
             if (!(capabilities[0] & 2) && uid != (int)node.uid && gid != (int)node.gid &&
                 std::find(groups.begin(), groups.end(), node.gid) == groups.end())
@@ -660,7 +660,8 @@ s64 Process::filesCall() {
                                                             {"/dev/swiftmony/keys", 65},
                                                             {"/dev/swiftmony/video", 66},
                                                             {"/dev/swiftmony/audio", 67},
-                                                            {"/dev/motionhub", 68}};
+                                                            {"/dev/motionhub", 68},
+                                                            {"/dev/ar", 69}};
             auto entry = misc.find(f.path);
             if (entry != misc.end())
                 st[4] = (10 << 8) | entry->second;
@@ -733,6 +734,12 @@ s64 Process::filesCall() {
     if (d.input && (nr == 63 || (nr == 29 && ((x[1] >> 8) & 255) == 'E')))
         return inputCall(d);
     if (nr == 29) {
+        if (d.file.path == "/dev/ar") {
+            if ((u32)x[1] != 0x464cfff4) // FLP_IOCTL_COMMON_SETPID
+                return -25;
+            d.activityPort = get<u32>(x[2]);
+            return 0;
+        }
         if (d.file.path == "/dev/watchdog")
             return kernel->watchdog.control(*this, (u32)x[1], x[2]);
         if (d.file.path.starts_with("/proc/") && d.file.path.ends_with("/sched_qos_ctrl"))
@@ -991,6 +998,16 @@ s64 Process::filesCall() {
                                 ? kernel->ethernet->attribute(d.file.path)
                                 : readControl(d.file.path);
                 d.bytes = std::make_shared<Storage>(File::Bytes(data.begin(), data.end()));
+            }
+            if (d.file.path == "/dev/ar") {
+                // The activity HAL reads a 32-bit count followed by the
+                // supported recognizers. This board has no physical sensors.
+                u32 available = 0;
+                if (offset >= sizeof available)
+                    return 0;
+                auto n = std::min<u64>(count, sizeof available - offset);
+                put(dest, &available, n);
+                return n;
             }
             if (S_ISCHR(d.file.mode) && d.file.path != "/dev/zero" && d.file.path != "/dev/random" &&
                 d.file.path != "/dev/urandom")
