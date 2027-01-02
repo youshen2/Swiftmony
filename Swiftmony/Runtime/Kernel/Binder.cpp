@@ -385,7 +385,7 @@ u32 Binder::transact(Process &p, Thread &t, Transaction tx, bool reply, u64 extr
         // foreground dependency through callbacks without granting RT policy.
         int floor = node->flags & 0xff; // FLAT_BINDER_FLAG_PRIORITY_MASK
         work.priority = {std::max(-20, std::min(p.effectiveNice(), floor)),
-                         p.binderPriority.foreground || p.rendering()};
+                         p.rendering() || p.foregroundRequest(), p.tid == p.pid ? p.tid : 0};
         t.waitingFor = to;
         (recipient ? dest.threads.at(recipient).queue : dest.queue).push_back(work);
     }

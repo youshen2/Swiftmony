@@ -16,6 +16,7 @@ struct Binder {
     struct Priority {
         int nice = 20;
         bool foreground = false;
+        int mainCaller = 0;
     };
     struct Work {
         u32 opcode;

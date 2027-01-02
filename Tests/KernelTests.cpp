@@ -921,11 +921,6 @@ static void binderPriority(const char *firmware) {
     auto &client = b.peers.at(p.pid).threads[p.tid];
     auto &worker = b.peers.at(server.pid).threads[server.tid];
     worker.looper = true;
-    // The caller owns graphics state but has never presented a surface.
-    // A callback must not mark the server as a rendering client.
-    gpu::Request request{gpu::Op::MakeCurrent};
-    p.put(Guest::buffer, &request, sizeof request);
-    assert(p.graphicsCall(gpu::Dispatch, Guest::buffer) == 0);
     p.nice = -10;
     server.nice = 5;
     g.kernel.interactionUntil = server.backgroundUntil = server.backgroundElapsed = 1000;
@@ -934,6 +929,24 @@ static void binderPriority(const char *firmware) {
         u64 used = 0;
         assert(b.read(task, thread, Guest::buffer, 256, used, true) == 0 && used >= 72);
     };
+    // A launch can enter top-app after the service has accepted the call.
+    assert(!b.transact(p, client, {}, false, 0));
+    receive(server, worker);
+    assert(server.deferForInput(1));
+    p.topAppUntil = p.now() + 1;
+    assert(!server.deferForInput(1));
+    assert(!b.transact(server, worker, {}, true, 0));
+    receive(p, client);
+    u64 completed = 0;
+    assert(b.read(server, worker, Guest::buffer, 256, completed, true) == 0 && completed == 8);
+    assert(server.deferForInput(1));
+    p.topAppUntil = 0;
+
+    // The caller owns graphics state but has never presented a surface.
+    // A callback must not mark the server as a rendering client.
+    gpu::Request request{gpu::Op::MakeCurrent};
+    p.put(Guest::buffer, &request, sizeof request);
+    assert(p.graphicsCall(gpu::Dispatch, Guest::buffer) == 0);
     Binder::Transaction tx{};
     tx.flags = 1; // TF_ONE_WAY
     assert(!b.transact(p, client, tx, false, 0));

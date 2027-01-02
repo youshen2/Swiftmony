@@ -188,11 +188,21 @@ struct Process : Machine {
         return leader == kernel->tasks.end() ||
                (leader->second->wait != Wait::Futex && leader->second->yieldReason != Yield::Voluntary);
     }
+    bool foregroundRequest() const {
+        if (binderPriority.foreground)
+            return true;
+        // The app can move to top-app while its main thread is already
+        // blocked in a synchronous transaction.
+        if (!binderPriority.mainCaller)
+            return false;
+        auto it = kernel->tasks.find(binderPriority.mainCaller);
+        return it != kernel->tasks.end() && !it->second->exited && now() < it->second->topAppUntil;
+    }
     bool deferForInput(u64 tick) const {
         // A synchronous UI request can block on a lock held by another
         // thread in the service. Give that thread a chance to release it.
         return tick < backgroundUntil && kernel->elapsed < backgroundElapsed && kernel->interacting(tick) &&
-               !binderPriority.foreground && !group->foregroundFutexWaiters && effectiveNice() >= -20 &&
+               !foregroundRequest() && !group->foregroundFutexWaiters && effectiveNice() >= -20 &&
                (!rendering() || graphicsWorker());
     }
     u64 quantum(bool interactive = false) const {
