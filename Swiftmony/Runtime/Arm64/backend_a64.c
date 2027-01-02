@@ -956,7 +956,7 @@ int be_vop_ok(unsigned vclass, u32 insn) {
     switch (vclass) {
         case VC_BITW: case VC_INT3: case VC_SAT3: case VC_CM3: case VC_SHIFTI:
         case VC_MINMAX: case VC_MUL3: case VC_PAIRI: case VC_2MISC:
-        case VC_ACROSS: case VC_PERM: case VC_DIFF: case VC_SATN:
+        case VC_ACROSS: case VC_PERM: case VC_TABLE: case VC_DIFF: case VC_SATN:
         case VC_VF3S: case VC_VFCM: case VC_LANECVT:
         case VC_MOVI: case VC_COPY: case VC_F1: case VC_F2: case VC_F3:
         case VC_FMOVG:
@@ -1225,6 +1225,21 @@ static void emit_vop(BE *be, const IROp *o) {
     else if (vclass == VC_FMOVG) { vra_spill(be, rn); vra_spill(be, rd); }
 
     switch (vclass) {
+        case VC_TABLE: {
+            unsigned count = 1 + ((insn >> 13) & 3);
+            // TBL/TBX require consecutive registers. Keep a one-register
+            // table in place, otherwise snapshot the list before writing Rd.
+            unsigned n = 0;
+            if (count == 1)
+                n = vra_use(be, rn);
+            else
+                for (unsigned j = 0; j < count; ++j) vop_src(be, j, (rn + j) & 31);
+            unsigned m = vra_use(be, rm);
+            if (insn & (1u << 12)) vra_use(be, rd);  /* TBX keeps out-of-range lanes */
+            unsigned d = vra_def(be, rd);
+            ei(e, (insn & ~0x1f03ffu) | (m << 16) | (n << 5) | d);
+            break;
+        }
         case VC_CRYPTO: {
             // Only the three-register SHA-256 forms encode Rm. Preserve
             // bits 20:16 of the two-register opcodes, including SHA256SU0.

@@ -320,6 +320,8 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
         unsigned opc = (insn >> 12) & 15;
         if (((insn >> 22) & 3) != 3 && (opc <= 8 || opc == 10 || opc == 12))
             vclass = VC_DIFF;
+    } else if ((insn & 0xBFE08C00u) == 0x0E000000u) {
+        vclass = VC_TABLE;
     } else if ((insn & 0xBF208C00u) == 0x0E000800u) {
         unsigned size = (insn >> 22) & 3, Q = (insn >> 30) & 1;
         if ((size != 3 || Q) && ((insn >> 12) & 3))

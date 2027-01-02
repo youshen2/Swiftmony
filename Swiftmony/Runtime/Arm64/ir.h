@@ -183,6 +183,7 @@ enum {
                              * CNT, CLZ/CLS, XTN(2), REV*, SHLL, S/UADDLP */
     VC_ACROSS,              /* across lanes: ADDV, S/UADDLV, S/UMAXV, S/UMINV */
     VC_PERM,                /* EXT, ZIP, UZP and TRN */
+    VC_TABLE,               /* TBL and TBX */
     VC_DIFF,                /* three-register widening and high-half operations */
     VC_SATN,                /* SQXTN, UQXTN and SQXTUN update FPSR.QC */
     VC_LANECVT,             /* scalar/vector S/D SCVTF, UCVTF, FCVT{N,P,M,Z,A}{S,U} */
