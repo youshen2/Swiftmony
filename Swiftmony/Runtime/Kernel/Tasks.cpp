@@ -314,6 +314,8 @@ s64 Process::futexCall() {
         kernel->tasks.at(owner)->inheritPriority();
     } else
         futexWaiter = kernel->futexWaiters.emplace(std::pair{key, -priority}, this);
+    if (binderPriority.foreground)
+        ++group->foregroundFutexWaiters;
     return suspend(Wait::Futex, duration);
 }
 

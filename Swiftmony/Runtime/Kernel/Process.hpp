@@ -179,8 +179,11 @@ struct Process : Machine {
         return leader == kernel->tasks.end() || leader->second->wait != Wait::Futex;
     }
     bool deferForInput(u64 tick) const {
+        // A synchronous UI request can block on a lock held by another
+        // thread in the service. Give that thread a chance to release it.
         return tick < backgroundUntil && kernel->elapsed < backgroundElapsed && kernel->interacting(tick) &&
-               !binderPriority.foreground && effectiveNice() >= -20 && (!rendering() || graphicsWorker());
+               !binderPriority.foreground && !group->foregroundFutexWaiters && effectiveNice() >= -20 &&
+               (!rendering() || graphicsWorker());
     }
     u64 quantum(bool interactive = false) const {
         // Keep more of a frame's working set hot between blocking calls.

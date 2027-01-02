@@ -894,6 +894,14 @@ static void binderPriority(const char *firmware) {
     assert(!b.transact(p, client, {}, false, 0));
     receive(server, worker);
     assert(server.effectiveNice() == -10 && !server.deferForInput(1));
+    // The foreground request needs another thread in the server to release a lock.
+    auto &peer = *g.kernel.tasks.at((int)Guest::call(server, 220, 0x10900));
+    peer.backgroundUntil = peer.backgroundElapsed = 1000;
+    assert(peer.deferForInput(1));
+    constexpr u64 lock = Guest::buffer + 512;
+    Guest::call(server, 98, lock, 128, server.get<u32>(lock));
+    assert(server.wait == Process::Wait::Futex && !peer.deferForInput(1));
+    assert(Guest::call(peer, 98, lock, 129, 1) == 1 && peer.deferForInput(1));
     auto &child = *g.kernel.tasks.at((int)Guest::call(server, 220, 17));
     assert(child.effectiveNice() == 5 && !child.binderPriority.foreground);
 

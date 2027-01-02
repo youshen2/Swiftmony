@@ -42,8 +42,12 @@ void Process::finishWait(s64 result) {
         eventSources.clear();
     if (wait == Wait::Binder)
         binderReader.thread->sleeping = false;
-    if (wait == Wait::Futex && !piOwner)
-        kernel->futexWaiters.erase(std::exchange(futexWaiter, {}));
+    if (wait == Wait::Futex) {
+        if (binderPriority.foreground)
+            --group->foregroundFutexWaiters;
+        if (!piOwner)
+            kernel->futexWaiters.erase(std::exchange(futexWaiter, {}));
+    }
     if (piOwner) {
         auto it = kernel->tasks.find(std::exchange(piOwner, 0));
         if (it != kernel->tasks.end())
