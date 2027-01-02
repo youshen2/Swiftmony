@@ -65,6 +65,7 @@ void connectPair(const std::shared_ptr<Endpoint> &a, const std::shared_ptr<Endpo
     a->peerOwner = b->owner;
     b->peerOwner = a->owner;
     a->connected = b->connected = true;
+    a->activity->writable();
 }
 } // namespace
 
@@ -195,6 +196,7 @@ s64 Process::socketCall() {
         if (s.type == 2 || s.name.empty())
             return -95;
         s.listening = true;
+        ++s.activity->revision;
         if (pid == 1 && s.name == "/dev/unix/socket/paramservice")
             kernel->parameters = true;
         s.backlog = std::min(1024u, (unsigned)x[1]) + 1;
@@ -221,6 +223,7 @@ s64 Process::socketCall() {
         if (s.type == 2) {
             s.connected = true;
             s.peer = server;
+            ++s.activity->revision;
             return 0;
         }
         if (!server->listening)
@@ -235,6 +238,7 @@ s64 Process::socketCall() {
         s.label = label;
         connectPair(h->socket, client);
         server->pending.push_back(std::move(client));
+        server->activity->readable();
         return 0;
     }
     case 202:
@@ -341,6 +345,9 @@ s64 Process::socketCall() {
             return -22;
         s.readClosed |= x[1] != 1;
         s.writeClosed |= x[1] != 0;
+        ++s.activity->revision;
+        if (auto remote = s.peer.lock())
+            ++remote->activity->revision;
         return 0;
     case 243:
     case 269: {
@@ -494,6 +501,10 @@ s64 Process::transferSocket(const GuestHandle &h) {
             at += (header.size + 7) & ~7ull;
         }
         peer->queued += total;
+        // A stream send signals data readiness even if it coalesces with
+        // unread bytes. A pipe wakes its readers on the empty transition.
+        if (peer->messages.empty() || !S_ISFIFO(h->file.mode))
+            peer->activity->readable();
         // Pipes and stream sockets carry bytes, not records. A single read
         // can drain a batch of wakeups written by different threads. Keep
         // ancillary data and changes of socket credentials as boundaries.
@@ -568,6 +579,7 @@ s64 Process::transferSocket(const GuestHandle &h) {
         put(x[1] + 48, &result, 4);
     }
     if (!(flags & 2)) {
+        bool full = s.queued == maxPacket;
         if (s.type == 1 && copied < length) {
             packet.offset += copied;
             packet.files.clear();
@@ -576,6 +588,8 @@ s64 Process::transferSocket(const GuestHandle &h) {
             s.queued -= length;
             s.messages.pop_front();
         }
+        if (full && s.queued < maxPacket && peer)
+            peer->activity->writable();
     }
     return (flags & 0x20) && s.type != 1 ? length : copied;
 }

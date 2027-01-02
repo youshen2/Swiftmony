@@ -39,7 +39,7 @@ struct Process : Machine {
     unsigned roundIndex = 0;
     bool pollsBinder = false;
     Binder::Reader binderReader{};
-    std::vector<std::shared_ptr<Events>> eventSources;
+    std::vector<std::shared_ptr<EventSource>> eventSources;
     u64 waitToken() const {
         // Timer and futex sleepers wake explicitly or on their own deadlines.
         if (wait == Wait::Futex || wait == Wait::Timer)
@@ -48,7 +48,7 @@ struct Process : Machine {
         // and descriptor closures. Pollers can also watch unrelated I/O.
         if (wait == Wait::Binder)
             return kernel->binderRevision + table->closed;
-        // A timer or event counter cannot become ready on unrelated I/O.
+        // A fully tracked epoll set cannot become ready on unrelated I/O.
         // Timed wakeups and signals are handled separately by the scheduler.
         if (!eventSources.empty()) {
             u64 token = table->closed;

@@ -522,6 +522,36 @@ static void eventWaits(const char *firmware) {
     assert((s64)p.cpu.x[0] == -9);
 }
 
+static void socketEdges(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr u64 addr = Guest::buffer;
+    assert(Guest::call(p, 199, 1, 1, 0, addr + 64) == 0); // UNIX stream pair
+    auto reader = p.get<int>(addr + 64), writer = p.get<int>(addr + 68);
+    auto &other = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x100 | 17));
+    assert(Guest::call(p, 57, writer) == 0);
+    auto set = Guest::call(p, 20);
+    u64 mask[] = {0x80000001, 37};
+    p.put(addr, mask, sizeof mask);
+    assert(Guest::call(p, 21, set, 1, reader, addr) == 0);
+    Guest::call(p, 22, set, addr + 32, 1, -1);
+    auto counter = Guest::call(other, 19);
+    assert(Guest::call(other, 64, counter, addr, 8) == 8);
+    assert(p.wait == Process::Wait::IO && p.waitRevision == p.waitToken());
+    // A second send wakes edge-triggered readers even with unread bytes.
+    for (int i = 0; i < 2; ++i) {
+        assert(Guest::call(other, 64, writer, addr, 1) == 1 && p.waitRevision != p.waitToken());
+        p.dispatch();
+        assert(p.cpu.x[0] == 1 && p.get<u64>(addr + 40) == 37);
+        Guest::call(p, 22, set, addr + 32, 1, -1);
+        assert(p.wait == Process::Wait::IO);
+    }
+    // Last close in a different descriptor table must wake the peer.
+    assert(Guest::call(other, 57, writer) == 0 && p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.cpu.x[0] == 1 && (p.get<u32>(addr + 32) & 16));
+}
+
 static void counterEdges(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -836,6 +866,7 @@ int main(int argc, char **argv) {
     chainedPages(argv[1]);
     watchdog(argv[1]);
     eventWaits(argv[1]);
+    socketEdges(argv[1]);
     counterEdges(argv[1]);
     binderWaits(argv[1]);
     binderPriority(argv[1]);

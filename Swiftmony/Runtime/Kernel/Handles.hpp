@@ -23,6 +23,13 @@ struct Packet {
     std::vector<GuestHandle> files;
     size_t offset = 0;
 };
+// A blocked epoll reader retains only the wakeup counters. Retaining the
+// endpoint itself would hide the last close from its peer.
+struct EventSource {
+    uint64_t revision = 0, readEdge = 0, writeEdge = 0;
+    void readable() { readEdge = ++revision; }
+    void writable() { writeEdge = ++revision; }
+};
 struct Endpoint {
     int type;
     Credential owner;
@@ -39,7 +46,12 @@ struct Endpoint {
     std::deque<std::shared_ptr<Endpoint>> pending;
     std::deque<Packet> messages;
     uint64_t queued = 0, receiveTimeout = 0, sendTimeout = 0;
+    std::shared_ptr<EventSource> activity = std::make_shared<EventSource>();
     Endpoint(int type, Credential owner) : type(type), owner(owner) {}
+    ~Endpoint() {
+        if (auto remote = peer.lock())
+            ++remote->activity->revision;
+    }
 };
 
 struct Watch {
@@ -47,9 +59,8 @@ struct Watch {
     uint32_t events, last;
     uint64_t data, observed = 0;
 };
-struct Events {
+struct Events : EventSource {
     std::map<int, Watch> watches;
-    uint64_t revision = 0, readEdge = 0, writeEdge = 0;
     uint64_t count = 0, expiry = 0, interval = 0, signalMask = 0;
     bool semaphore = false, wallTimer = false;
     int clock = 0;

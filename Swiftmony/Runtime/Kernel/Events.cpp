@@ -23,6 +23,14 @@ struct Interval {
     Time interval, initial;
 };
 
+std::shared_ptr<EventSource> pollSource(const Descriptor &file) {
+    if (file.socket && !file.socket->internet && file.socket->netlink < 0)
+        return file.socket->activity;
+    if (file.events && (file.file.path == "eventfd" || file.file.path == "timerfd"))
+        return file.events;
+    return {};
+}
+
 // A counter can be drained and refilled between two epoll_wait calls.
 // Nested polls inspect pending edges without consuming the inner event.
 u32 watchEvents(Watch &watch, const GuestHandle &file, u32 ready, bool consume) {
@@ -37,7 +45,7 @@ u32 watchEvents(Watch &watch, const GuestHandle &file, u32 ready, bool consume) 
             watch.last &= ~In;
         if (consume)
             watch.observed = input->reports;
-    } else if (auto &source = file->events) {
+    } else if (auto source = pollSource(*file)) {
         if (source->readEdge > watch.observed)
             watch.last &= ~In;
         if (source->writeEdge > watch.observed)
@@ -227,7 +235,7 @@ s64 Process::eventCall() {
             e.wallTimer = (x[1] & 1) && Kernel::wallClock(e.clock);
             if (e.expiry && !(x[1] & 1))
                 e.expiry += now();
-            e.readEdge = ++e.revision;
+            e.readable();
         }
         return 0;
     }
@@ -243,7 +251,7 @@ s64 Process::eventCall() {
             if (increment >= ~0ull - e.count)
                 return (h->flags & 0x800) ? -11 : suspend(Wait::IO);
             e.count += increment;
-            e.readEdge = ++e.revision;
+            e.readable();
             return 8;
         }
         if (!(ready(h) & In))
@@ -253,7 +261,7 @@ s64 Process::eventCall() {
             auto time = e.wallTimer ? kernel->clock(0) : now();
             value = e.interval ? 1 + (time - e.expiry) / e.interval : 1;
             e.expiry = e.interval ? e.expiry + value * e.interval : 0;
-            e.readEdge = ++e.revision;
+            e.readable();
         } else if (h->file.path == "signalfd") {
             if (x[2] < 128)
                 return -22;
@@ -274,7 +282,7 @@ s64 Process::eventCall() {
         } else {
             value = e.semaphore ? 1 : e.count;
             e.count -= value;
-            e.writeEdge = ++e.revision;
+            e.writable();
         }
         put(x[1], &value, 8);
         return 8;
@@ -345,11 +353,12 @@ s64 Process::eventCall() {
         if (!watch.events)
             continue;
         auto file = watch.handle.lock();
-        if (!file || !file->events || (file->file.path != "eventfd" && file->file.path != "timerfd")) {
+        auto source = file ? pollSource(*file) : nullptr;
+        if (!source) {
             eventSources.clear();
             break;
         }
-        eventSources.push_back(file->events);
+        eventSources.push_back(std::move(source));
     }
     return suspend(Wait::IO, duration);
 }
