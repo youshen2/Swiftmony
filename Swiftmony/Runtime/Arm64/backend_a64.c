@@ -625,6 +625,22 @@ static u32 enc_bic(unsigned rd, unsigned rn, unsigned rm) {   /* Xn & ~Xm */
 static u32 enc_andi64(unsigned rd, unsigned rn, unsigned immr, unsigned imms) {
     return 0x92400000u | (immr << 16) | (imms << 10) | (rn << 5) | rd;
 }
+/* A logical immediate repeats a rotated run of ones. Align one rising
+ * edge with bit zero, then check that its run and the preceding zeroes
+ * really do repeat. This also covers masks synthesized by the frontend. */
+static u32 logical_imm(u64 mask, int w) {
+    if (!w) mask = (u32)mask * 0x100000001ULL;
+    u64 edges = mask & ~ror64(mask, 63);
+    if (!edges) return 0;
+    unsigned start = __builtin_ctzll(edges);
+    u64 aligned = ror64(mask, start);
+    unsigned run = __builtin_ctzll(~aligned);
+    unsigned size = run + __builtin_clzll(aligned);
+    if (ror64(mask, size) != mask) return 0;
+    unsigned immr = -start & (size - 1);
+    unsigned imms = (-2u * size | (run - 1)) & 63;
+    return 0x12000000u | ((size >> 6) << 22) | (immr << 16) | (imms << 10);
+}
 /* size-log load/store, register offset: [Xn, Xm] (option=LSL #0). */
 static u32 enc_ldstr(unsigned szl, unsigned opc, unsigned rt, unsigned rn,
                      unsigned rm) {
@@ -2187,16 +2203,17 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             break;
         }
         case IRO_ANDI: case IRO_ANDIS: case IRO_ORRI: case IRO_EORI: {
-            int S = (o->op == IRO_ANDIS) && !o->flags_dead;
-            u64 imm = w ? o->imm : (u32)o->imm;
-            int ha = ra_use(be, o->a);
-            int hd = ra_def(be, o->dst);
-            emit_imm64(e, 17, imm);               /* wmask: reg form */
-            u32 base = o->op == IRO_ORRI ? 0x2A000000u
-                     : o->op == IRO_EORI ? 0x4A000000u
-                     : S ? 0x6A000000u : 0x0A000000u;
-            ei(e, ((u32)w << 31) | base | (17u << 16) | ((u32)ha << 5) |
-                  (u32)hd);
+            if (o->flags_dead && o->dst == VREG_ZERO) break;
+            int S = o->op == IRO_ANDIS && !o->flags_dead;
+            int ha = ra_use_zr(be, o->a);
+            int hd = S && o->dst == VREG_ZERO ? 31 : ra_def(be, o->dst);
+            u32 opc = o->op == IRO_ORRI ? 1 : o->op == IRO_EORI ? 2 : S ? 3 : 0;
+            u32 base = logical_imm(o->imm, w);
+            if (!base) {
+                emit_imm64(e, 17, w ? o->imm : (u32)o->imm);
+                base = 0x0A000000u | (17u << 16);
+            }
+            ei(e, ((u32)w << 31) | (opc << 29) | base | ((u32)ha << 5) | (u32)hd);
             if (S) set_flags_state(be, ir, i);
             break;
         }
