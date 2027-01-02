@@ -66,6 +66,12 @@ static void contacts(const char *firmware) {
     worker.backgroundUntil = p.backgroundUntil;
     worker.backgroundElapsed = p.backgroundElapsed;
     assert(worker.deferForInput(tick) && worker.quantum(true) == normal);
+    // The UI thread can be waiting for a worker to finish a collection.
+    Guest::call(p, 98, addr, 128, p.get<u32>(addr)); // FUTEX_WAIT_PRIVATE
+    assert(p.wait == Process::Wait::Futex && !worker.deferForInput(tick));
+    assert(worker.quantum(true) == p.quantum());
+    assert(Guest::call(worker, 98, addr, 129, 1) == 1);
+    assert(p.wait == Process::Wait::None && worker.deferForInput(tick));
     worker.graphicsContext = 1;
     assert(!worker.deferForInput(tick) && worker.quantum(true) == p.quantum());
     worker.graphicsContext = 0;

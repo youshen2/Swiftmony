@@ -167,7 +167,12 @@ struct Process : Machine {
     // A process can keep a graphics context while its worker pool spins.
     // Preserve the main thread, context owners and input/display services.
     bool graphicsWorker() const {
-        return tid != pid && group->graphics && !graphicsContext && !group->handlesInputOrDisplay;
+        if (tid == pid || !group->graphics || graphicsContext || group->handlesInputOrDisplay)
+            return false;
+        // A futex can put the UI thread behind its own worker pool, e.g.
+        // during garbage collection. Let those workers finish at full speed.
+        auto leader = kernel->tasks.find(pid);
+        return leader == kernel->tasks.end() || leader->second->wait != Wait::Futex;
     }
     bool deferForInput(u64 tick) const {
         return tick < backgroundUntil && kernel->elapsed < backgroundElapsed && kernel->interacting(tick) &&
