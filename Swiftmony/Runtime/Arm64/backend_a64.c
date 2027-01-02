@@ -367,7 +367,7 @@ static int flags_next_use(const IRBlock *ir, int i) {
             case IRO_SMADDL: case IRO_SMSUBL: case IRO_UMADDL:
             case IRO_UMSUBL: case IRO_SMULH: case IRO_UMULH:
             case IRO_CRC32: case IRO_UDIV: case IRO_SDIV:
-            case IRO_CLZ: case IRO_REV64: case IRO_REV32: case IRO_RBIT:
+            case IRO_DP1:
                 continue;                        /* NZCV-transparent */
             case IRO_VOP:
                 if (o->aux & VF_READF) return FLAGS_CONSUMED;
@@ -2343,28 +2343,10 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
                   ((u32)ha << 5) | (u32)hd);
             break;
         }
-        case IRO_CLZ: {
-            int ha = ra_use(be, o->a);
+        case IRO_DP1: {
+            int ha = ra_use_zr(be, o->a);
             int hd = ra_def(be, o->dst);
-            ei(e, ((u32)w << 31) | 0x5AC01000u | ((u32)ha << 5) | (u32)hd);
-            break;
-        }
-        case IRO_REV64: {
-            int ha = ra_use(be, o->a);
-            int hd = ra_def(be, o->dst);
-            ei(e, 0xDAC00C00u | ((u32)ha << 5) | (u32)hd);
-            break;
-        }
-        case IRO_RBIT: {
-            int ha = ra_use(be, o->a);
-            int hd = ra_def(be, o->dst);
-            ei(e, ((u32)w << 31) | 0x5AC00000u | ((u32)ha << 5) | (u32)hd);
-            break;
-        }
-        case IRO_REV32: {
-            int ha = ra_use(be, o->a);
-            int hd = ra_def(be, o->dst);
-            ei(e, 0x5AC00800u | ((u32)ha << 5) | (u32)hd);
+            ei(e, ((u32)w << 31) | 0x5AC00000u | ((u32)o->cc << 10) | ((u32)ha << 5) | (u32)hd);
             break;
         }
 

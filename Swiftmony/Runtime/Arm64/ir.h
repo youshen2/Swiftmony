@@ -77,9 +77,7 @@ enum {
     IRO_CRC32,              /* cc = polynomial and log2 input bytes */
     IRO_UDIV, IRO_SDIV,     /* guest semantics: /0 = 0, INT_MIN/-1 = INT_MIN */
 
-    IRO_CLZ,                /* dst, a (width per w; 0 input => width) */
-    IRO_REV64, IRO_REV32,   /* bswap64 / bswap32-zext */
-    IRO_RBIT,               /* dst, a: bit-reverse within width (per w) */
+    IRO_DP1,                /* dst, a: cc = validated RBIT/REV/CLZ/CLS opcode */
 
     /* conditional (consume NZCV; cc = guest condition 0..15) */
     IRO_CSEL, IRO_CSINC, IRO_CSINV, IRO_CSNEG,  /* dst = cc ? a : op(b) */

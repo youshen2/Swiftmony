@@ -464,10 +464,16 @@ static void fill_dp_reg(PDEnt *e, u32 insn) {
         }
         if (op21 == 0xd6) {
             unsigned opcode = BITS(15, 10);
-            if (BIT(30)) {                           /* 1-source (hot subset) */
-                if (opcode == 0x02 && !sf) e->op = PD_REVW;
-                else if (opcode == 0x03 && sf) e->op = PD_REV64;
-                else if (opcode == 0x04) e->op = sf ? PD_CLZ64 : PD_CLZ32;
+            if (BIT(30)) {
+                if (BIT(29) || BITS(20, 16)) return;
+                switch (opcode) {
+                    case 0: e->op = PD_RBIT; break;
+                    case 1: e->op = PD_REV16; break;
+                    case 2: e->op = sf ? PD_REV32X : PD_REVW; break;
+                    case 3: if (sf) e->op = PD_REV64; break;
+                    case 4: e->op = sf ? PD_CLZ64 : PD_CLZ32; break;
+                    case 5: e->op = PD_CLS; break;
+                }
             } else {                                 /* 2-source */
                 switch (opcode) {
                     case 0x02: e->op = sf ? PD_UDIV64 : PD_UDIV32; break;
@@ -793,6 +799,10 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_CCMN32I] = &&L_CCMP64I,
         [PD_CCMN64R] = &&L_CCMP64I,
         [PD_CCMN32R] = &&L_CCMP64I,
+        [PD_RBIT] = &&L_RBIT,
+        [PD_REV16] = &&L_REV16,
+        [PD_REV32X] = &&L_REV32X,
+        [PD_CLS] = &&L_CLS,
         [PD_REV64] = &&L_REV64,
         [PD_REVW] = &&L_REVW,
         [PD_CLZ64] = &&L_CLZ64,
@@ -1387,7 +1397,27 @@ L_CCMP64I:
         NEXT;
     }
 
-    /* ---- 1-source (hot subset) ---- */
+    /* ---- 1-source ---- */
+L_RBIT: {
+        u64 n = reg_x(c, e->rn);
+        set_x(c, e->rd, e->insn >> 31 ? __builtin_bitreverse64(n) : __builtin_bitreverse32((u32)n));
+        NEXT;
+    }
+L_REV16: {
+        u64 n = reg_x(c, e->rn), even = 0x00ff00ff00ff00ffULL;
+        set_x_sz(c, e->rd, e->insn >> 31, ((n & even) << 8) | ((n >> 8) & even));
+        NEXT;
+    }
+L_REV32X: {
+        u64 n = __builtin_bswap64(reg_x(c, e->rn));
+        set_x(c, e->rd, (n << 32) | (n >> 32));
+        NEXT;
+    }
+L_CLS: {
+        u64 n = reg_x(c, e->rn);
+        set_x(c, e->rd, e->insn >> 31 ? __builtin_clrsbll((s64)n) : __builtin_clrsb((s32)n));
+        NEXT;
+    }
 L_REV64:
     set_x(c, e->rd, __builtin_bswap64(reg_x(c, e->rn))); NEXT;
 L_REVW:

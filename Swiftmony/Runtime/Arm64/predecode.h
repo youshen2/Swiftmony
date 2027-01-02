@@ -102,8 +102,8 @@ enum {
     PD_CCMP64I, PD_CCMP32I, PD_CCMP64R, PD_CCMP32R,
     PD_CCMN64I, PD_CCMN32I, PD_CCMN64R, PD_CCMN32R,
 
-    /* 1-source (hot subset) */
-    PD_REV64, PD_REVW, PD_CLZ64, PD_CLZ32,
+    /* Integer data processing, one source */
+    PD_RBIT, PD_REV16, PD_REV32X, PD_REVW, PD_REV64, PD_CLZ64, PD_CLZ32, PD_CLS,
 
     /* 2-source */
     PD_UDIV64, PD_UDIV32, PD_SDIV64, PD_SDIV32,

@@ -1376,18 +1376,10 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
         }
 
         /* ---- 1-source / 2-source ---- */
-        case PD_REV64:
+        case PD_RBIT: case PD_REV16: case PD_REV32X: case PD_REVW:
+        case PD_REV64: case PD_CLZ64: case PD_CLZ32: case PD_CLS:
             if (rx(e->rd) != VREG_ZERO)
-                ir_put(ir, IRO_REV64, 1, e->rd, rx(e->rn), 0, 0, 0, 0);
-            break;
-        case PD_REVW:
-            if (rx(e->rd) != VREG_ZERO)
-                ir_put(ir, IRO_REV32, 0, e->rd, rx(e->rn), 0, 0, 0, 0);
-            break;
-        case PD_CLZ64: case PD_CLZ32:
-            w = (e->op == PD_CLZ64);
-            if (rx(e->rd) != VREG_ZERO)
-                ir_put(ir, IRO_CLZ, w, e->rd, rx(e->rn), 0, 0, 0, 0);
+                ir_put(ir, IRO_DP1, (u8)(insn >> 31), e->rd, rx(e->rn), 0, (insn >> 10) & 63, 0, 0);
             break;
         case PD_UDIV64: case PD_UDIV32:
             w = (e->op == PD_UDIV64);
@@ -1600,15 +1592,6 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             }
             if (e->op == PD_GENERIC && fe_structure(ir, insn, pc))
                 return FE_CONT;      /* self-counted */
-            if (e->op == PD_GENERIC &&
-                (insn & 0x7FFFFC00u) == 0x5AC00000u) {
-                /* RBIT (dp 1-source, opcode 0): strlen's rbit+clz idiom */
-                if ((insn & 31) != 31)
-                    ir_put(ir, IRO_RBIT, (u8)(insn >> 31), (u8)(insn & 31),
-                           rx((insn >> 5) & 31), 0, 0, 0, 0);
-                ir->ninsns++;
-                return FE_CONT;
-            }
             if (e->op == PD_GENERIC &&
                 (insn & 0x1FE0FC00u) == 0x1A000000u) {
                 /* ADC/ADCS/SBC/SBCS (+ NGC(S): Rn == 31). decode.c's
