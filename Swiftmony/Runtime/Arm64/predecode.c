@@ -337,7 +337,19 @@ static void fill_ldst(PDEnt *e, u32 insn) {
             return;
         }
     }
-    /* exclusives, LSE atomics, vector structure loads: GENERIC */
+
+    // Contiguous two-register LD1/ST1 transfers have the same access and
+    // fault order as a D or Q pair. Only immediate post-indexing has a
+    // fixed writeback. V31 wraps to V0 for the second register.
+    u32 multi = insn & 0xbfbff000u;
+    if (multi == 0x0c00a000u || multi == 0x0c9fa000u) {
+        bool q = BIT(30), load = BIT(22), post = BIT(23);
+        unsigned op = q ? (load ? PD_LDPQ : PD_STPQ) : (load ? PD_LDPD : PD_STPD);
+        e->op = (u8)(op + (post ? 2 : 0));
+        e->rm = (e->rd + 1) & 31;
+        e->imm = post ? (q ? 32 : 16) : 0;
+    }
+    /* Exclusives, LSE atomics and other vector structures stay generic. */
 }
 
 /* ---- DP register (top groups 0x5/0xd) ---- */

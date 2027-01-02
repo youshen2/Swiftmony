@@ -167,6 +167,15 @@ static void threadFlags(const char *firmware) {
 static void vectorScan(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
+    // LD1 {v31.16b, v0.16b}, [x2], #32 wraps the register list.
+    PDEnt e;
+    pd_fill(&e, 0x4cdfa05f);
+    assert(e.op == PD_LDPQPOST && e.rd == 31 && e.rm == 0 && e.imm == 32);
+    pd_fill(&e, 0x0c00ac41); // ST1 {v1.1d, v2.1d}, [x2]
+    assert(e.op == PD_STPD && e.rm == 2 && e.imm == 0);
+    pd_fill(&e, 0x4cc3a05f); // register writeback uses X3
+    assert(e.op == PD_GENERIC);
+
     // DUP, CMEQ (register and zero), BIF, AND, ADDP and UMOV from a byte scan.
     u32 code[] = {0x4e010c20, 0x4e040c90, 0x6e208c25, 0x4e209844,
                   0x6ee71ca3, 0x4e301c71, 0x4e32be31, 0x4e083e25};
