@@ -549,6 +549,51 @@ static void binderWaits(const char *firmware) {
     assert(!thread.sleeping && p.wait == Process::Wait::None && (s64)p.cpu.x[0] == -9);
 }
 
+static void binderPriority(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto &server = *g.kernel.tasks.at((int)Guest::call(p, 220, 17));
+    auto &b = g.kernel.binder(0);
+    for (auto task : {&p, &server})
+        assert(b.map(*task, 0x20000, pageSize) == 0x20000);
+    assert(b.ioctl(server, 0x6207, 0, false) == 0); // BINDER_SET_CONTEXT_MGR
+    auto &client = b.peers.at(p.pid).threads[p.tid];
+    auto &worker = b.peers.at(server.pid).threads[server.tid];
+    worker.looper = true;
+    p.group->handlesInputOrDisplay = true;
+    p.nice = -10;
+    server.nice = 5;
+    g.kernel.interactionUntil = server.backgroundUntil = server.backgroundElapsed = 1000;
+    assert(server.deferForInput(1));
+    auto receive = [&](Process &task, Binder::Thread &thread) {
+        u64 used = 0;
+        assert(b.read(task, thread, Guest::buffer, 256, used, true) == 0 && used >= 72);
+    };
+    Binder::Transaction tx{};
+    tx.flags = 1; // TF_ONE_WAY
+    assert(!b.transact(p, client, tx, false, 0));
+    receive(server, worker);
+    assert(server.effectiveNice() == 5 && server.deferForInput(1));
+
+    assert(!b.transact(p, client, {}, false, 0));
+    receive(server, worker);
+    assert(server.effectiveNice() == -10 && !server.deferForInput(1));
+    auto &child = *g.kernel.tasks.at((int)Guest::call(server, 220, 17));
+    assert(child.effectiveNice() == 5 && !child.binderPriority.foreground);
+
+    // A synchronous callback goes directly to the blocked caller.
+    auto node = std::make_shared<Binder::Node>(Binder::Node{p.pid, 1, 0, 0});
+    b.peers.at(server.pid).handles[1] = {node, 1};
+    assert(!b.transact(server, worker, {.target = 1}, false, 0));
+    receive(p, client);
+    assert(p.binderPriority.nice == -10 && p.binderPriority.foreground);
+    assert(!b.transact(p, client, {}, true, 0));
+    receive(server, worker);
+    assert(!p.binderPriority.foreground && !server.deferForInput(1));
+    assert(!b.transact(server, worker, {}, true, 0));
+    assert(server.effectiveNice() == 5 && server.deferForInput(1));
+}
+
 static void syscallFilters(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -726,6 +771,7 @@ int main(int argc, char **argv) {
     eventWaits(argv[1]);
     counterEdges(argv[1]);
     binderWaits(argv[1]);
+    binderPriority(argv[1]);
     syscallFilters(argv[1]);
     scheduling(argv[1]);
     sleepingThread(argv[1]);

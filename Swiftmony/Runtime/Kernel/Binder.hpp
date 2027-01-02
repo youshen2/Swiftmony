@@ -13,12 +13,17 @@ struct Binder {
         u64 dataSize, offsetSize, data, offsets;
     };
     static_assert(sizeof(Transaction) == 64);
+    struct Priority {
+        int nice = 20;
+        bool foreground = false;
+    };
     struct Work {
         u32 opcode;
         u64 value = 0, cookie = 0;
         Transaction transaction{};
         u64 security = 0, token = 0, firstToken = 0;
         int sender = 0;
+        Priority priority;
     };
     struct Node {
         int owner;
@@ -44,6 +49,7 @@ struct Binder {
     struct Call {
         int pid, tid;
         u64 token, firstToken;
+        Priority previous;
     };
     struct Thread {
         bool looper = false, sleeping = false;

@@ -154,10 +154,12 @@ struct Process : Machine {
     Futex futex;
     u32 futexMask = ~0u;
     int piOwner = 0, inheritedNice = 20;
+    Binder::Priority binderPriority;
     u64 piQueued = 0;
     int effectiveNice() const {
         // Keep a bounded time slice even for FIFO/RR so the host remains responsive.
-        return std::min(priority ? -20 - priority : policy == 5 ? 19 : nice, inheritedNice);
+        int rank = priority ? -20 - priority : policy == 5 ? 19 : nice;
+        return std::min({rank, inheritedNice, binderPriority.nice});
     }
     bool rendering() const { return group->drivesUI() || now() < group->clientUntil; }
     // A process can keep a graphics context while its worker pool spins.
@@ -167,7 +169,7 @@ struct Process : Machine {
     }
     bool deferForInput(u64 tick) const {
         return tick < backgroundUntil && kernel->elapsed < backgroundElapsed && kernel->interacting(tick) &&
-               effectiveNice() >= -20 && (!rendering() || graphicsWorker());
+               !binderPriority.foreground && effectiveNice() >= -20 && (!rendering() || graphicsWorker());
     }
     u64 quantum(bool interactive = false) const {
         // Keep more of a frame's working set hot between blocking calls.

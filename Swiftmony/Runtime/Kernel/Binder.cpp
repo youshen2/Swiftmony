@@ -186,6 +186,7 @@ u32 Binder::transact(Process &p, Thread &t, Transaction tx, bool reply, u64 extr
             return Failed;
         auto caller = t.incoming.back();
         t.incoming.pop_back();
+        p.binderPriority = caller.previous;
         to = caller.pid;
         recipient = caller.tid;
         t.caller = t.incoming.empty() ? Call{} : t.incoming.back();
@@ -380,6 +381,11 @@ u32 Binder::transact(Process &p, Thread &t, Transaction tx, bool reply, u64 extr
             dest.queue.push_back(work);
         }
     } else {
+        // Only synchronous transactions block their caller. Propagate a
+        // foreground dependency through callbacks without granting RT policy.
+        int floor = node->flags & 0xff; // FLAT_BINDER_FLAG_PRIORITY_MASK
+        work.priority = {std::max(-20, std::min(p.effectiveNice(), floor)),
+                         p.binderPriority.foreground || p.rendering()};
         t.waitingFor = to;
         (recipient ? dest.threads.at(recipient).queue : dest.queue).push_back(work);
     }
@@ -557,8 +563,10 @@ s64 Binder::read(Process &p, Thread &t, u64 buffer, u64 length, u64 &used, bool 
                 emit(work.security);
             if (work.opcode != Reply) {
                 t.caller = {(int)work.transaction.pid, work.sender, work.token, work.firstToken};
-                if (!(work.transaction.flags & 1))
+                if (!(work.transaction.flags & 1)) {
+                    t.caller.previous = std::exchange(p.binderPriority, work.priority);
                     t.incoming.push_back(t.caller);
+                }
                 bool idle = std::any_of(peer.threads.begin(), peer.threads.end(),
                                         [](auto &entry) { return entry.second.sleeping; });
                 if (t.looper && !peer.requested && !idle && peer.started < peer.maxThreads) {
@@ -622,6 +630,8 @@ s64 Binder::ioctl(Process &p, u32 command, u64 address, bool nonblock) {
         return 0;
     }
     case 8:
+        if (!thread.incoming.empty())
+            p.binderPriority = thread.incoming.front().previous;
         peer.threads.erase(p.tid);
         return 0;
     case 9: {

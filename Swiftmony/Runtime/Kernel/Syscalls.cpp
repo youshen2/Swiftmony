@@ -1546,6 +1546,7 @@ s64 Process::processCall() {
     threadRing = group->processRing = 0;
     signalStack = {};
     graphicsContext = 0;
+    binderPriority = {};
     group->resetUI();
     if (!execLabel.empty())
         label = std::exchange(execLabel, {});
