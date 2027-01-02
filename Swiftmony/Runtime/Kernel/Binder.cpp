@@ -354,9 +354,9 @@ u32 Binder::transact(Process &p, Thread &t, Transaction tx, bool reply, u64 extr
     tx.target = node ? node->address : 0;
     tx.cookie = node ? node->cookie : 0;
     Work work{reply ? Reply : sec ? TransactionSec : Incoming};
-    // A transaction to the renderer identifies an active client. Device
-    // services also send notifications to unrelated background listeners.
-    if (receiver->group->graphics)
+    // Only a request identifies a rendering client. A reply can come from
+    // any background service the renderer queried during startup.
+    if (!reply && receiver->group->graphics)
         p.group->clientUntil = p.now() + 300000000;
     work.transaction = tx;
     work.sender = p.tid;
