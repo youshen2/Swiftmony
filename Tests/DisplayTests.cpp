@@ -1,5 +1,35 @@
 #include "Guest.hpp"
 #include "Devices/PixelFormat.hpp"
+#include "../Drivers/VideoABI.hpp"
+#include <chrono>
+#include <thread>
+
+static void videoDecode(Guest &g) {
+    auto &p = g.p;
+    auto fd = p.addFile(std::make_shared<Descriptor>(File{"/dev/swiftmony/video", S_IFCHR, 0, {}}));
+    constexpr u64 address = Guest::buffer;
+    video::Request request{};
+    p.put(address, &request, sizeof request);
+    assert(!Guest::call(p, 29, fd, video::Configure, address));
+    // An H.264 access unit delimiter carries no picture. Closing the shared
+    // descriptor must not cancel a submitted decode or lose its reply.
+    u8 nal[] = {0, 0, 0, 1, 9, 0xf0};
+    request.data = address + sizeof request;
+    request.size = sizeof nal;
+    request.status = -1;
+    p.put(address, &request, sizeof request);
+    p.put(request.data, nal, sizeof nal);
+    Guest::call(p, 29, fd, video::Decode, address);
+    assert(p.wait == Process::Wait::Video && p.get<video::Request>(address).status == -1);
+    assert(!p.table->close(fd));
+    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (p.wait == Process::Wait::Video && std::chrono::steady_clock::now() < end) {
+        std::this_thread::yield();
+        p.pollVideo();
+    }
+    assert(p.wait == Process::Wait::None && p.cpu.x[0] == 0);
+    assert(p.get<video::Request>(address).status == video::NoFrame);
+}
 
 void displayTests(const char *firmware) {
     // Include row padding, a partial vector, and shared chroma on odd rows.
@@ -19,6 +49,7 @@ void displayTests(const char *firmware) {
     }
 
     Guest g(firmware);
+    videoDecode(g);
     auto &screen = g.device;
     auto &state = screen.state;
     screen.bootEvent("bootfail ServiceLaunch name: bootevent.launcher.ready");

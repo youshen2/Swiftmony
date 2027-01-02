@@ -8,6 +8,7 @@
 #include <sstream>
 
 struct SyscallFilter;
+struct VideoWork;
 struct Process : Machine {
     Volume volume;
     std::shared_ptr<Scratch> scratch = std::make_shared<Scratch>();
@@ -35,7 +36,7 @@ struct Process : Machine {
     int pid = 1, tid = 1, vforkChild = 0;
     bool exited = false, frozen = false;
     u64 pending = 0, waitRevision = 0;
-    enum class Wait { None, IO, Timer, Child, Futex, Signal, Binder };
+    enum class Wait { None, IO, Timer, Child, Futex, Signal, Binder, Video };
     Wait wait = Wait::None;
     unsigned roundIndex = 0;
     bool pollsBinder = false;
@@ -116,6 +117,8 @@ struct Process : Machine {
     s64 displayCall(Descriptor &d, u32 request, u64 address);
     unsigned graphicsContext = 0;
     s64 graphicsCall(u32 request, u64 address);
+    std::shared_ptr<VideoWork> videoWork;
+    void pollVideo();
     s64 videoCall(Descriptor &d, u32 request, u64 address);
     s64 audioCall(Descriptor &d, u32 request, u64 address);
     s64 inputCall(Descriptor &d);

@@ -3,6 +3,7 @@
 #include "../../../Drivers/VideoABI.hpp"
 #include "../Kernel/Process.hpp"
 #include "PixelFormat.hpp"
+#include <atomic>
 #include <span>
 
 namespace {
@@ -46,7 +47,17 @@ bool splitUnits(Unit data, std::vector<Unit> &units) {
 }
 } // namespace
 
+// The worker owns the input copy and the decoder until it publishes a result.
+// Only the guest scheduler accesses the requesting thread and its memory.
+struct VideoWork {
+    video::Request request;
+    u64 address;
+    bool success = false;
+    std::atomic<bool> completed = false;
+};
+
 struct VideoDecoder {
+    std::shared_ptr<VideoWork> pending;
     const bool hevc;
     std::array<Bytes, 3> sets;
     CMVideoFormatDescriptionRef format = nullptr;
@@ -210,6 +221,12 @@ struct VideoDecoder {
     // An initial keyframe can be displayed immediately. Keep a short window
     // for B-frames and drain it in presentation order at end of stream.
     int available() const { return std::max(0, int(pictures.size()) - (first ? 0 : 3)); }
+    void describe(video::Request &q) const {
+        q.width = size.width;
+        q.height = size.height;
+        q.available = available();
+        q.pending = int(pictures.size()) - q.available;
+    }
     bool receive(Process &process, video::Request &q) {
         if (pictures.empty()) {
             if (q.end)
@@ -234,6 +251,18 @@ struct VideoDecoder {
     }
 };
 
+void Process::pollVideo() {
+    if (!videoWork->completed) {
+        wakeTime = now() + 500'000;
+        return;
+    }
+    auto &q = videoWork->request;
+    if (!videoWork->success)
+        finishWait(-5);
+    else
+        finishWait(transfer(videoWork->address, &q, sizeof q, true, Write) ? 0 : -14);
+}
+
 s64 Process::videoCall(Descriptor &d, u32 command, u64 address) {
     @autoreleasepool {
         auto q = get<video::Request>(address);
@@ -242,6 +271,10 @@ s64 Process::videoCall(Descriptor &d, u32 command, u64 address) {
         if (!d.decoder)
             return -22;
         auto &decoder = *d.decoder;
+        if (decoder.pending && !decoder.pending->completed) {
+            wakeTime = now() + 500'000;
+            return suspend(Wait::IO);
+        }
         q.status = video::NoFrame;
         switch (command) {
         case video::Configure:
@@ -251,12 +284,23 @@ s64 Process::videoCall(Descriptor &d, u32 command, u64 address) {
                 return -22;
             if (decoder.pictures.size() >= 10)
                 return -11;
-            Bytes data(q.size);
-            if (!transfer(q.data, data.data(), data.size(), false, Read))
+            auto data = std::make_shared<Bytes>(q.size);
+            if (!transfer(q.data, data->data(), data->size(), false, Read))
                 return -14;
-            if (!decoder.decode(data, q.pts))
-                return -5;
-            break;
+            auto work = std::make_shared<VideoWork>();
+            work->request = q;
+            work->address = address;
+            auto source = d.decoder;
+            videoWork = decoder.pending = work;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                @autoreleasepool {
+                    work->success = source->decode(*data, work->request.pts);
+                    if (work->success)
+                        source->describe(work->request);
+                    work->completed = true;
+                }
+            });
+            return suspend(Wait::Video);
         }
         case video::Receive:
             if (!decoder.receive(*this, q))
@@ -268,10 +312,7 @@ s64 Process::videoCall(Descriptor &d, u32 command, u64 address) {
         default:
             return -25;
         }
-        q.width = decoder.size.width;
-        q.height = decoder.size.height;
-        q.available = decoder.available();
-        q.pending = int(decoder.pictures.size()) - q.available;
+        decoder.describe(q);
         put(address, &q, sizeof q);
         return 0;
     }

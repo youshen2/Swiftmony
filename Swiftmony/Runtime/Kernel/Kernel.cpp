@@ -40,6 +40,8 @@ void Process::finishWait(s64 result) {
         kernel->waitHints[roundIndex] = {};
     if (wait == Wait::IO)
         eventSources.clear();
+    if (wait == Wait::Video)
+        videoWork.reset();
     if (wait == Wait::Binder)
         binderReader.thread->sleeping = false;
     if (wait == Wait::Futex) {
@@ -283,7 +285,9 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     p.fireTimers(next);
                 if (p.pending || p.group->pending)
                     p.deliverSignal();
-                if (!p.exited && p.wait != Process::Wait::None) {
+                if (!p.exited && p.wait == Process::Wait::Video)
+                    p.pollVideo();
+                else if (!p.exited && p.wait != Process::Wait::None) {
                     bool changed = p.waitRevision != p.waitToken();
                     if ((p.deadline && p.deadline <= current) || (p.wallDeadline && p.wallDeadline <= wall)) {
                         if (p.wait == Process::Wait::Futex)
