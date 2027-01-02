@@ -714,6 +714,34 @@ static void socketEdges(const char *firmware) {
     assert(p.cpu.x[0] == 1 && (p.get<u32>(addr + 32) & 16));
 }
 
+static void genericNetlink(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr auto addr = Guest::buffer;
+    auto fd = Guest::call(p, 198, 16, 3 | 04000, 16); // NETLINK_GENERIC
+    u32 endpoint[] = {16, 0x20001, 0};
+    p.put(addr, endpoint, sizeof endpoint);
+    assert(fd >= 0 && Guest::call(p, 200, fd, addr, sizeof endpoint) == 0);
+    assert(Guest::call(p, 207, fd, addr, 128) == -11);
+
+    // Resolve nlctrl by name, then enumerate the families with a multipart dump.
+    u32 query[] = {32, (1u << 16) | 16, 42, 0, 3, (2u << 16) | 11, 0, 0};
+    memcpy(query + 6, "nlctrl", 7);
+    auto request = [&] {
+        p.put(addr, query, query[0]);
+        assert(Guest::call(p, 206, fd, addr, query[0]) == query[0]);
+        return Guest::call(p, 207, fd, addr, 128);
+    };
+    assert(request() >= 40 && p.get<u32>(addr + 8) == 42 && p.get<u32>(addr + 12) == endpoint[1]);
+    assert(p.get<u8>(addr + 16) == 1 && p.get<u16>(addr + 24) == 16 && p.stringAt(addr + 32) == "nlctrl");
+    memcpy(query + 6, "absent", 7);
+    assert(request() >= 36 && p.get<u16>(addr + 4) == 2 && p.get<int>(addr + 16) == -2);
+    query[0] = 20;
+    query[1] |= 0x300u << 16;
+    assert(request() >= 40 && p.get<u16>(addr + 6) == 2);
+    assert(Guest::call(p, 207, fd, addr, 128) == 20 && p.get<u16>(addr + 4) == 3);
+}
+
 static void ueventEdges(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -1087,6 +1115,7 @@ int main(int argc, char **argv) {
     processEvents(argv[1]);
     pollWaits(argv[1]);
     socketEdges(argv[1]);
+    genericNetlink(argv[1]);
     ueventEdges(argv[1]);
     counterEdges(argv[1]);
     binderWaits(argv[1]);

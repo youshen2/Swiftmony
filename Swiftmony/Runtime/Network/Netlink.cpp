@@ -1,6 +1,6 @@
 #include "Ethernet.hpp"
 
-// Linux rtnetlink messages for getifaddrs(), netsys and link monitors.
+// Linux routing and generic Netlink messages within the guest.
 namespace {
 using Bytes = File::Bytes;
 struct Header {
@@ -30,6 +30,41 @@ template <class T> void attribute(Bytes &dest, uint16_t kind, const T &value) {
     append(dest, kind);
     append(dest, value);
     dest.resize((dest.size() + 3) & ~size_t(3));
+}
+
+// The virtual board exposes only the generic Netlink controller. Its
+// GETFAMILY operation accepts either a family ID or a NUL-terminated name.
+int controller(const Bytes &query, const Header &request, bool dump) {
+    if (request.type != 16)
+        return -2;
+    if (request.length < 20)
+        return -22;
+    if (query[16] != 3)
+        return -95;
+    if (dump)
+        return 0;
+    int result = -22;
+    for (size_t pos = 20; pos + 4 <= request.length;) {
+        uint16_t size, type;
+        memcpy(&size, query.data() + pos, 2);
+        memcpy(&type, query.data() + pos + 2, 2);
+        if (size < 4 || pos + size > request.length)
+            return -22;
+        auto value = query.data() + pos + 4;
+        if (type == 1) {
+            if (size != 6)
+                return -22;
+            uint16_t id;
+            memcpy(&id, value, 2);
+            result = id == 16 ? 0 : -2;
+        } else if (type == 2) {
+            if (size < 5 || query[pos + size - 1])
+                return -22;
+            result = size == 11 && !memcmp(value, "nlctrl", 7) ? 0 : -2;
+        }
+        pos += (size + 3) & ~3;
+    }
+    return result;
 }
 
 void statistics(Bytes &body, Ethernet::Traffic rx, Ethernet::Traffic tx) {
@@ -96,7 +131,7 @@ void Ethernet::link(bool active) {
         address(false);
 }
 
-int Endpoint::route(const Bytes &query, Ethernet *ethernet) {
+int Endpoint::netlinkRequest(const Bytes &query, Ethernet *ethernet) {
     Header request;
     if (query.size() < sizeof request)
         return -22;
@@ -121,7 +156,19 @@ int Endpoint::route(const Bytes &query, Ethernet *ethernet) {
         reply(2, body); // NLMSG_ERROR, including successful ACKs
     };
     uint8_t family = request.length > sizeof request ? query[sizeof request] : 0;
-    if (request.type == 18) { // RTM_GETLINK
+    if (netlink == 16) { // NETLINK_GENERIC
+        if (int rc = controller(query, request, dump)) {
+            status(rc);
+            return (int)query.size();
+        }
+        Bytes body{1, 2, 0, 0}; // CTRL_CMD_NEWFAMILY, version 2
+        attribute(body, 1, uint16_t(16));
+        attribute(body, 2, "nlctrl");
+        attribute(body, 3, 2u);
+        attribute(body, 4, 0u);
+        attribute(body, 5, 0u);
+        reply(16, body);
+    } else if (request.type == 18) { // RTM_GETLINK
         Link filter{};
         if (!dump && request.length >= sizeof request + sizeof filter) {
             memcpy(&filter, query.data() + sizeof request, sizeof filter);

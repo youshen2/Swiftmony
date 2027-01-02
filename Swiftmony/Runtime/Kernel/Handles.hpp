@@ -35,7 +35,7 @@ struct Endpoint {
     unsigned backlog = 0;
     int netlink = -1, netlinkType = 0;
     uint32_t port = 0, subscriptions = 0;
-    int route(const File::Bytes &query, Ethernet *ethernet);
+    int netlinkRequest(const File::Bytes &query, Ethernet *ethernet);
     std::shared_ptr<InternetSocket> internet;
     std::weak_ptr<Endpoint> peer;
     std::deque<std::shared_ptr<Endpoint>> pending;

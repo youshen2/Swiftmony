@@ -119,7 +119,7 @@ s64 Process::socketCall() {
             return insert(endpoint, (x[1] & (Nonblock | Cloexec)) | 2);
         }
         if (nr == 198 && x[0] == 16) {
-            if (x[2] != 15 && x[2] != 0)
+            if (x[2] != 15 && x[2] != 0 && x[2] != 16)
                 return -93;
             int kind = x[1] & 15;
             if (kind != 2 && kind != 3)
@@ -449,7 +449,9 @@ s64 Process::transferSocket(const GuestHandle &h) {
         }
     }
     if (send) {
-        if (s.netlink == 0) {
+        if (s.netlink == 15)
+            return -1;
+        if (s.netlink >= 0) {
             if (msg.name && msg.nameLength) {
                 auto dest = get<NetlinkAddress>(msg.name);
                 if (dest.family != 16 || msg.nameLength < sizeof dest)
@@ -460,8 +462,6 @@ s64 Process::transferSocket(const GuestHandle &h) {
             if (!s.port)
                 s.port = (u32)pid;
             peer = h->socket;
-        } else if (s.netlink == 15) {
-            return -1;
         } else if (msg.name && msg.nameLength && s.type == 2) {
             auto name = socketName(*this, msg.name, msg.nameLength);
             auto it = scratch->sockets.find(name);
@@ -485,8 +485,8 @@ s64 Process::transferSocket(const GuestHandle &h) {
                 return -14;
             done += v.length;
         }
-        if (s.netlink == 0)
-            return s.route(packet.data, network ? nullptr : kernel->ethernet.get());
+        if (s.netlink >= 0)
+            return s.netlinkRequest(packet.data, network ? nullptr : kernel->ethernet.get());
         for (u64 at = 0; msg.control && at + 16 <= msg.controlLength;) {
             auto header = get<Control>(msg.control + at);
             if (header.size < 16 || header.size > msg.controlLength - at || header.size > 65536)
