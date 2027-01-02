@@ -12,6 +12,7 @@
  * scheduler quantum. The kernel supplies the validated executable page. */
 #include "mmu.h"
 #include "predecode.h"
+#include "sysreg.h"
 #include <string.h>
 #if defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
 #include <arm_neon.h>
@@ -186,6 +187,10 @@ static void fill_branch(PDEnt *e, u32 insn) {
     }
     if ((insn & 0xffffffe0u) == 0xd53bd040u) {      /* MRS TPIDR_EL0 */
         e->op = PD_TPIDR;
+        return;
+    }
+    if ((insn & 0xffffffe0u) == 0xd50b7420u) {      /* DC ZVA */
+        e->op = PD_DCZVA;
         return;
     }
     if ((insn & 0xffffffe0u) == 0xd53b00e0u) {      /* MRS DCZID_EL0 */
@@ -715,6 +720,7 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_ANDS64I] = &&L_ANDS64I,
         [PD_ANDS32I] = &&L_ANDS32I,
         [PD_TPIDR] = &&L_TPIDR,
+        [PD_DCZVA] = &&L_DCZVA,
         [PD_MOVI] = &&L_MOVI,
         [PD_MOVK64] = &&L_MOVK64,
         [PD_MOVK32] = &&L_MOVK32,
@@ -1144,7 +1150,14 @@ L_ANDS32I:
         pd_logical_flags(c, r, false); set_x(c, e->rd, r); THEN(BCOND);
     }
 
-    /* ---- move wide / PC-relative ---- */
+    /* ---- system / move wide / PC-relative ---- */
+L_DCZVA: {
+    u64 va = reg_x(c, e->rd) & ~63ULL;
+    void *line = pd_pointer(dtlb, va, 64, true);
+    if (UNLIKELY(!line || !(c->sctlr[1] & SCTLR_DZE))) goto L_GENERIC;
+    memset(line, 0, 64);
+    NEXT;
+}
 L_TPIDR:
     set_x(c, e->rd, c->tpidr[0]); NEXT;
 L_MOVI:

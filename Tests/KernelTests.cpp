@@ -270,6 +270,13 @@ static void interpreterState(const char *firmware) {
     run(8);
     assert(!p.exception && p.cpu.x[1] == Guest::buffer + 3 && p.cpu.x[2] == (u64)-128);
     assert(p.cpu.x[3] == 0xffffff80 && p.get<u16>(Guest::buffer + 1) == value);
+    // DC ZVA rounds X1 down to a cache line and preserves the next line.
+    code[16] = 0xd50b7421;
+    p.cpu.sctlr[1] |= SCTLR_DZE;
+    p.put(Guest::buffer + 63, &value, sizeof value);
+    run(9);
+    assert(!p.exception && p.cpu.icount == 9 && p.get<u64>(Guest::buffer) == 0);
+    assert(p.get<u16>(Guest::buffer + 63) == 0xff00);
     p.cpu.icount = 0;
     p.cpu.x[1] = 0;
     // The compare fast path must stop before fetching across a page boundary.

@@ -28,7 +28,6 @@ static u64 timer_count(CPU *c, bool virt) {
 /* The SCTLR_EL1 and CNTKCTL_EL1 bits by which EL1 opens system instructions
  * to EL0. */
 #define SCTLR_UMA       (1ULL << 9)    /* DAIF, DAIFSet, DAIFClr */
-#define SCTLR_DZE       (1ULL << 14)   /* DC ZVA */
 #define SCTLR_UCT       (1ULL << 15)   /* CTR_EL0 */
 #define SCTLR_UCI       (1ULL << 26)   /* DC CVAC/CVAU/CIVAC, IC IVAU */
 #define CNTK_EL0PCTEN   (1ULL << 0)    /* CNTPCT_EL0 (and CNTFRQ_EL0) */

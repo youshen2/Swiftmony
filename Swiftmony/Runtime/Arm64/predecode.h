@@ -53,7 +53,7 @@ enum {
     PD_CBZ64, PD_CBZ32, PD_CBNZ64, PD_CBNZ32,
     PD_TBZ, PD_TBNZ,
     PD_BR, PD_BLR,    /* PD_BR also covers RET (identical semantics) */
-    PD_SVC, PD_TPIDR,
+    PD_SVC, PD_TPIDR, PD_DCZVA,
 
     /* add/sub immediate (imm pre-shifted; SUBS imm stored pre-inverted) */
     PD_ADD64I, PD_ADD32I, PD_SUB64I, PD_SUB32I,

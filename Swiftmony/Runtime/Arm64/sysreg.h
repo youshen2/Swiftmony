@@ -8,6 +8,8 @@
 
 #include "cpu.h"
 
+#define SCTLR_DZE (1ULL << 14)  /* Allow DC ZVA at EL0. */
+
 /* Execute a System-instruction-group encoding (MSR/MRS/SYS/MSR-imm). */
 void sysreg_exec(CPU *c, u32 insn);
 

@@ -1119,7 +1119,14 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             put_alui(ir, IRO_ANDIS, w, rx(e->rd), rx(e->rn), e->imm);
             break;
 
-        /* ---- move wide / PC-relative ---- */
+        /* ---- system / move wide / PC-relative ---- */
+        case PD_DCZVA:
+            /* A 64-byte aligned cache line fits in one guest page.
+             * Keep the normal write checks and pair the zero stores. */
+            ir_put(ir, IRO_ANDI, 1, VREG_TMP2, rx(e->rd), 0, 0, ~63ULL, 0);
+            for (int zi = 0; zi < DCZVA_STORES; zi += 2)
+                put_stp(ir, VREG_TMP2, 8 * zi, 31, 31, 3, pc);
+            break;
         case PD_TPIDR:
             if (e->rd != 31)
                 ir_put(ir, IRO_CPULD, 1, e->rd, VREG_ZERO, 0, 0, offsetof(CPU, tpidr), 0);
@@ -1644,15 +1651,6 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
                 if ((insn & 0xFFFFF0FFu) == 0xD50330BFu ||   /* DMB */
                     (insn & 0xFFFFF0FFu) == 0xD503309Fu) {   /* DSB */
                     ir_put(ir, IRO_FENCE, 0, VREG_ZERO, VREG_ZERO, 0, 0, 0, 0);
-                    break;
-                }
-                if ((insn & 0xFFFFFFE0u) == 0xD50B7420u) {   /* DC ZVA */
-                    /* A 64-byte aligned cache line fits in one guest page.
-                     * Keep the normal write checks and pair the zero stores. */
-                    ir_put(ir, IRO_ANDI, 1, VREG_TMP2, rx(rt), 0, 0,
-                           ~63ULL, 0);
-                    for (int zi = 0; zi < DCZVA_STORES; zi += 2)
-                        put_stp(ir, VREG_TMP2, 8 * zi, 31, 31, 3, pc);
                     break;
                 }
                 if ((insn & 0xFFFFF0FFu) == 0xD50330DFu)     /* ISB */
