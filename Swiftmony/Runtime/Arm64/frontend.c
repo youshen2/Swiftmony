@@ -722,8 +722,8 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
 }
 
 /* Inline exclusives / LSE atomics / ordered accesses (decode.c
- * ldst_exclusive and ldst_atomic are the reference; predecode classifies
- * them all PD_GENERIC). Emits one IRO_ATOMIC and returns 1 when the word is
+ * ldst_exclusive and ldst_atomic are the reference).
+ * Emits one IRO_ATOMIC and returns 1 when the word is
  * a form the backends inline; 0 = caller falls back to the helper. These
  * are NOT counted in ninsns — the fast path bumps icount itself and the
  * slow path re-runs the insn through the self-counting jit_exec1. */
@@ -1576,7 +1576,7 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
         /* ---- everything else (FP/SIMD arith, system, rare atomics):
          * interpreter helper ---- */
         default: {
-            if (e->op == PD_GENERIC &&
+            if ((e->op == PD_GENERIC || e->op == PD_LDAR || e->op == PD_LDXR || e->op == PD_STXR) &&
                 fe_atomic(ir, insn, pc))
                 return FE_CONT;      /* inline atomic (not in ninsns) */
             /* The interpreter specializes a few common vector words at

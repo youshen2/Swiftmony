@@ -54,6 +54,7 @@ enum {
     PD_TBZ, PD_TBNZ,
     PD_BR, PD_BLR,    /* PD_BR also covers RET (identical semantics) */
     PD_SVC, PD_TPIDR, PD_DCZVA,
+    PD_LDAR, PD_LDXR, PD_STXR,   /* imm = byte count, rm = status register for STXR */
 
     /* add/sub immediate (imm pre-shifted; SUBS imm stored pre-inverted) */
     PD_ADD64I, PD_ADD32I, PD_SUB64I, PD_SUB32I,

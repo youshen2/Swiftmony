@@ -277,6 +277,18 @@ static void interpreterState(const char *firmware) {
     run(9);
     assert(!p.exception && p.cpu.icount == 9 && p.get<u64>(Guest::buffer) == 0);
     assert(p.get<u16>(Guest::buffer + 63) == 0xff00);
+    // LDAXR / ADD / STLXR / CBNZ / LDAR / LDAPRB. A write between
+    // slices invalidates the first attempt. The loop retries with fresh data.
+    u32 exclusive[] = {0x885ffd2a, 0x1100054a, 0x8808fd2a, 0x35ffffa8, 0xc8dffd2b, 0x38bfc12c};
+    memcpy(code + 17, exclusive, sizeof exclusive);
+    p.cpu.x[9] = Guest::buffer;
+    run(10);
+    u32 changed = 0x123;
+    p.put(Guest::buffer, &changed, sizeof changed);
+    run(12);
+    assert(p.cpu.x[8] == 1 && !p.cpu.excl_valid && p.get<u32>(Guest::buffer) == changed);
+    run(19);
+    assert(!p.exception && !p.cpu.x[8] && p.cpu.x[11] == 0x124 && p.cpu.x[12] == 0x24);
     p.cpu.icount = 0;
     p.cpu.x[1] = 0;
     // The compare fast path must stop before fetching across a page boundary.

@@ -227,6 +227,22 @@ static u8 ldst_int_id(unsigned size, unsigned opc) {
 
 static void fill_ldst(PDEnt *e, u32 insn) {
     unsigned b2927 = BITS(29, 27);
+    if ((insn & 0x3fff7c00u) == 0x085f7c00u) {        /* LDXR, LDAXR */
+        e->op = PD_LDXR;
+        e->imm = 1u << BITS(31, 30);
+        return;
+    }
+    if ((insn & 0x3fe07c00u) == 0x08007c00u) {        /* STXR, STLXR */
+        e->op = PD_STXR;
+        e->imm = 1u << BITS(31, 30);
+        return;
+    }
+    if ((insn & 0x3ffffc00u) == 0x08dffc00u ||       /* LDAR */
+        (insn & 0x3ffffc00u) == 0x38bfc000u) {       /* LDAPR */
+        e->op = PD_LDAR;
+        e->imm = 1u << BITS(31, 30);
+        return;
+    }
 
     if (b2927 == 0x3 && BITS(25, 24) == 0) {         /* literal */
         unsigned opc = BITS(31, 30);
@@ -367,7 +383,7 @@ static void fill_ldst(PDEnt *e, u32 insn) {
         e->rm = (e->rd + 1) & 31;
         e->imm = post ? (q ? 32 : 16) : 0;
     }
-    /* Exclusives, LSE atomics and other vector structures stay generic. */
+    /* Pair exclusives, remaining LSE atomics and other vector structures stay generic. */
 }
 
 /* ---- DP register (top groups 0x5/0xd) ---- */
@@ -721,6 +737,9 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_ANDS32I] = &&L_ANDS32I,
         [PD_TPIDR] = &&L_TPIDR,
         [PD_DCZVA] = &&L_DCZVA,
+        [PD_LDAR] = &&L_LDAR,
+        [PD_LDXR] = &&L_LDAR,
+        [PD_STXR] = &&L_STXR,
         [PD_MOVI] = &&L_MOVI,
         [PD_MOVK64] = &&L_MOVK64,
         [PD_MOVK32] = &&L_MOVK32,
@@ -1150,6 +1169,53 @@ L_ANDS32I:
         pd_logical_flags(c, r, false); set_x(c, e->rd, r); THEN(BCOND);
     }
 
+    /* Single-register atomics. Only use aligned data cache hits. A miss
+     * must leave the monitor intact for the regular fault-aware decoder. */
+L_LDAR: {
+    u64 va = reg_xsp(c, e->rn);
+    const void *ptr = pd_pointer(dtlb, va, e->imm, false);
+    if (UNLIKELY(!ptr || ((uintptr_t)ptr & (e->imm - 1)))) goto L_GENERIC;
+    u64 value;
+    switch (e->imm) {
+        case 1: value = __atomic_load_n((const u8 *)ptr, __ATOMIC_ACQUIRE); break;
+        case 2: value = __atomic_load_n((const u16 *)ptr, __ATOMIC_ACQUIRE); break;
+        case 4: value = __atomic_load_n((const u32 *)ptr, __ATOMIC_ACQUIRE); break;
+        default: value = __atomic_load_n((const u64 *)ptr, __ATOMIC_ACQUIRE); break;
+    }
+    if (e->op == PD_LDXR) {
+        c->excl_addr = va;
+        c->excl_size = e->imm;
+        c->excl_val = value;
+        c->excl_valid = true;
+    }
+    set_x(c, e->rd, value);
+    NEXT;
+}
+L_STXR: {
+    u64 va = reg_xsp(c, e->rn);
+    bool stored = false;
+    if (c->excl_valid && c->excl_addr == va && c->excl_size == e->imm) {
+        void *ptr = pd_pointer(dtlb, va, e->imm, true);
+        if (UNLIKELY(!ptr || ((uintptr_t)ptr & (e->imm - 1)))) goto L_GENERIC;
+        u64 value = reg_x(c, e->rd);
+        if (BIT(15)) __atomic_thread_fence(__ATOMIC_RELEASE);
+#define STORE_EXCL(T) do { \
+            T old = (T)c->excl_val; \
+            stored = __atomic_compare_exchange_n((T *)ptr, &old, (T)value, false, \
+                                                  __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); \
+        } while (0)
+        switch (e->imm) {
+            case 1: STORE_EXCL(u8); break;
+            case 2: STORE_EXCL(u16); break;
+            case 4: STORE_EXCL(u32); break;
+            default: STORE_EXCL(u64); break;
+        }
+#undef STORE_EXCL
+    }
+    c->excl_valid = false;
+    set_x(c, e->rm, !stored);
+    NEXT;
+}
     /* ---- system / move wide / PC-relative ---- */
 L_DCZVA: {
     u64 va = reg_x(c, e->rd) & ~63ULL;
