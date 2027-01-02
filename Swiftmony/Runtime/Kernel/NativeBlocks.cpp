@@ -311,7 +311,9 @@ u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u
     if (const auto *entry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded, history)) {
         auto &env = cache->env;
         env.c = &cpu;
-        env.dtlb = cpu.m->vm->fast.data();
+        auto dtlb = cpu.m->vm->dtlb();
+        env.dtlb = dtlb.sets;
+        env.dtlb_mask = dtlb.mask;
         env.itlb = cpu.m->vm->executable.data();
         env.limit = limit;
         cpu.m->native = &env;
@@ -323,7 +325,7 @@ u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u
         if (!word && before == cpu.icount && before < limit && !cpu.m->exception) {
             auto retry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded, history, true);
             if (!retry)
-                return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, env.dtlb, nullptr);
+                return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, dtlb, nullptr);
             word = env.enter(&env, retry);
         }
         if (word) {
@@ -338,13 +340,13 @@ u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u
     }
     // Sample cold code through the interpreter before spending code space.
     return pd_run(&cpu, decoded, code, &cpu.m->exception, std::min(limit, cpu.icount + 32),
-                  cpu.m->vm->fast.data(), history);
+                  cpu.m->vm->dtlb(), history);
 }
 #else
 struct NativeBlocks::Cache {};
 NativeBlocks::NativeBlocks() = default;
 u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64, u64 limit) {
-    return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, cpu.m->vm->fast.data(), nullptr);
+    return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, cpu.m->vm->dtlb(), nullptr);
 }
 #endif
 NativeBlocks::~NativeBlocks() = default;

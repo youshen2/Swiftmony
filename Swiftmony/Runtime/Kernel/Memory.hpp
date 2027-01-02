@@ -12,6 +12,7 @@ void fpcr_host_sync(u32);
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 constexpr int Read = 1, Write = 2, Execute = 4;
 
@@ -31,7 +32,8 @@ struct AddressSpace {
     // once per guest, while /proc/<pid>/status still reports every mapping.
     using Resident = std::shared_ptr<u64>;
     Resident residentKiB;
-    explicit AddressSpace(Resident usage = std::make_shared<u64>()) : residentKiB(std::move(usage)) {}
+    explicit AddressSpace(Resident usage = std::make_shared<u64>())
+        : residentKiB(std::move(usage)), cache(A64_DTLB_ENTRIES), alternate(A64_DTLB_ENTRIES), fast(A64_DTLB_ENTRIES) {}
     struct alignas(16) Page {
         u8 data[pageSize];
         Resident usage;
@@ -55,15 +57,19 @@ struct AddressSpace {
         Storage *file;
         u64 imagePage = 0;
     };
-    std::array<Translation, A64_DTLB_ENTRIES> cache{}, alternate{};
-    std::array<FastSet, A64_DTLB_ENTRIES> fast{};
+    std::vector<Translation> cache, alternate;
+    std::vector<FastSet> fast;
+    u64 indexMask = A64_DTLB_ENTRIES - 1;
+    size_t index(u64 base) const { return (base >> 12) & indexMask; }
+    DataTLB dtlb() const { return {fast.data(), indexMask}; }
+    void expandTranslations();
     std::array<CodeSet, A64_ITLB_ENTRIES> executable{};
     std::shared_ptr<Storage::Invalidate> onResize;
     void flush() {
         onResize.reset();
-        cache.fill({});
-        alternate.fill({});
-        fast.fill({});
+        cache.assign(cache.size(), {});
+        alternate.assign(alternate.size(), {});
+        fast.assign(fast.size(), {});
         executable.fill({});
     }
     void invalidate(const Storage *file);
@@ -79,11 +85,11 @@ struct AddressSpace {
     u8 *translate(u64 base, int prot, size_t index);
     u8 *pointer(u64 addr, int prot) {
         auto base = down(addr);
-        auto index = (addr >> 12) % cache.size();
-        auto &slot = cache[index];
+        auto i = index(base);
+        auto &slot = cache[i];
         auto *ptr = slot.base == base && base && (slot.protection & prot) == prot
                         ? slot.page
-                        : translate(base, prot, index);
+                        : translate(base, prot, i);
         return ptr ? ptr + (addr - base) : nullptr;
     }
 };

@@ -250,11 +250,11 @@ void Process::runSlice() {
         auto code = pointer(base, Execute);
         if (code && !(cpu.pc & 3)) {
             // Shared writable files can change their backing address on a store.
-            const auto &slot = vm->cache[(base >> 12) % vm->cache.size()];
+            const auto &slot = vm->cache[vm->index(base)];
             if (slot.imagePage && !cpu.fpcr && kernel->nativeBlocks.enabled()) {
                 insn = kernel->nativeBlocks.run(cpu, kernel->decoded.get(), code, slot.imagePage, limit);
             } else if (!slot.writable && !slot.file) {
-                insn = pd_run(&cpu, kernel->decoded.get(), code, &exception, limit, vm->fast.data(), nullptr);
+                insn = pd_run(&cpu, kernel->decoded.get(), code, &exception, limit, vm->dtlb(), nullptr);
             } else {
                 memcpy(&insn, code + (cpu.pc - base), 4);
                 cpu.pc += 4;

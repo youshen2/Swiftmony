@@ -1081,8 +1081,10 @@ struct Graphics {
 s64 Process::graphicsCall(u32 request, u64 address) {
     if (request != gpu::Dispatch)
         return -25;
-    if (!group->graphics)
+    if (!group->graphics) {
+        vm->expandTranslations();
         group->graphics = std::make_shared<Graphics>();
+    }
     auto cmd = get<gpu::Request>(address);
     cmd.result = group->graphics->command(*this, cmd.op, cmd.args);
     put(address + offsetof(gpu::Request, result), &cmd.result, 8);

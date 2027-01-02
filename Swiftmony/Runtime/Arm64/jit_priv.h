@@ -32,7 +32,7 @@ typedef struct JitEnv {
     const CodeSet *itlb;
     const u32 *targets;
     const u8 *code_base;
-    u64 limit;
+    u64 limit, dtlb_mask;
     u32 (*helper_exec1)(CPU *, u64, u32);
     u32 (*helper_ld)(CPU *, u64, u64, u32);
     u32 (*helper_st)(CPU *, u64, u64, u64, u32);

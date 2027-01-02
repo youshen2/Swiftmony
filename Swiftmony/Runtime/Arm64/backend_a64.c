@@ -4,6 +4,7 @@
  * interpreter exits for indirect jumps, Apple ARM64 feature selection. */
 /* AArch64 code generator (same-ISA host). Conventions in generated code:
  *   x27 = JitEnv*, x28 = CPU*        (callee-saved, survive helper calls)
+ *   x3                               data translation index mask
  *   x4                               code base, memory descriptor on helper calls
  *   x5                               guest SP across chained blocks
  *   x6-x8                            targets, ITLB, DTLB (caller-saved)
@@ -28,7 +29,7 @@
 #include <string.h>
 enum { FL_MEM, FL_HOST };
 
-enum { REG_CODE = 4, REG_SP = 5, REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8,
+enum { REG_MASK = 3, REG_CODE = 4, REG_SP = 5, REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8,
        REG_PAGE = 24, REG_LIMIT = 25, REG_COUNT = 26 };
 enum { RESIDENT = 4 };
 static const u8 pool[] = { 23, 9, 10, 11, 12, 13, 14, 15 };
@@ -405,6 +406,8 @@ static void load_tables(Emit *e) {
     ei(e, enc_ldstp64(1, 0, REG_DTLB, REG_ITLB, 27, offsetof(JitEnv, dtlb)));
     _Static_assert(offsetof(JitEnv, code_base) == offsetof(JitEnv, targets) + 8, "paired code load");
     ei(e, enc_ldstp64(1, 0, REG_TARGETS, REG_CODE, 27, offsetof(JitEnv, targets)));
+    _Static_assert(offsetof(JitEnv, dtlb_mask) == offsetof(JitEnv, limit) + 8, "paired limit load");
+    ei(e, enc_ldstp64(1, 0, REG_LIMIT, REG_MASK, 27, offsetof(JitEnv, limit)));
 }
 
 /* Each cold call site only needs a BL. The thunk preserves its return
@@ -547,7 +550,6 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     ei(e, enc_ldr(3, REG_PAGE, 28, (unsigned)OFF_PC));
     ei(e, enc_andi64(REG_PAGE, REG_PAGE, 52, 51)); /* pc & ~4095 */
     ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
-    ei(e, enc_ldr(3, REG_LIMIT, 27, (unsigned)offsetof(JitEnv, limit)));
     ei(e, enc_br(1));                             /* br x1                  */
 
     env->near_rx = e->rx;
@@ -636,17 +638,17 @@ static void emit_chain(Emit *e, int return_target) {
     ei(e, enc_addr(0, REG_ITLB, 1) | (6u << 10));
     ei(e, enc_andi64(REG_PAGE, 16, 52, 53));         /* pc & ~4092, retain misalignment */
     ei(e, enc_ldstp64(1, 0, 2, 17, 0, offsetof(CodePage, base)));
-    ei(e, enc_ldstp64(1, 0, 3, REG_TARGETS, 0, offsetof(CodePage, current)));
+    ei(e, enc_ldstp64(1, 0, 1, REG_TARGETS, 0, offsetof(CodePage, current)));
     ei(e, enc_cmp(REG_PAGE, 2));
     u8 *other = bcond_fwd(e, 1);
     const u8 *check = e->rx;
-    u8 *empty = cbz_fwd(e, 1, 3);
+    u8 *empty = cbz_fwd(e, 1, 1);
     /* Both pointers stay valid across page reuse. Overlap the table load
      * with the ticket check, then branch only for a current, hot slot. */
-    ei(e, enc_ubfm(1, 1, 16, 2, 11));         /* index in the page */
-    ei(e, enc_ldr(3, 3, 3, 0));
-    ei(e, 0xb8617802u | (REG_TARGETS << 5)); /* ldr w2,[targets,x1,lsl #2] */
-    ei(e, enc_cmp(3, 17));
+    ei(e, enc_ubfm(1, 0, 16, 2, 11));         /* index in the page */
+    ei(e, enc_ldr(3, 1, 1, 0));
+    ei(e, 0xb8607802u | (REG_TARGETS << 5)); /* ldr w2,[targets,x0,lsl #2] */
+    ei(e, enc_cmp(1, 17));
     u8 *stale = bcond_fwd(e, 1);
     u8 *cold = cbz_fwd(e, 0, 2);
     ei(e, enc_addr(17, REG_CODE, 2));
@@ -655,7 +657,7 @@ static void emit_chain(Emit *e, int return_target) {
      * same mapping, ticket and entry checks before following a branch. */
     fwd_here(e, other);
     ei(e, enc_ldstp64(1, 0, 2, 17, 0, offsetof(CodeSet, second.base)));
-    ei(e, enc_ldstp64(1, 0, 3, REG_TARGETS, 0, offsetof(CodeSet, second.current)));
+    ei(e, enc_ldstp64(1, 0, 1, REG_TARGETS, 0, offsetof(CodeSet, second.current)));
     ei(e, enc_cmp(REG_PAGE, 2));
     s64 delta = (check - e->rx) >> 2;
     ei(e, 0x54000000u | (((u32)delta & 0x7ffffu) << 5)); /* b.eq check */
@@ -688,7 +690,7 @@ static unsigned data_address(Emit *e, unsigned base, s64 off) {
 static u8 *probe_data(Emit *e, int need, unsigned va, unsigned span) {
     _Static_assert(sizeof(FastSet) == 64, "data table indexing");
     enc_addsub_imm(e, 0, 16, va, span - 1);
-    ei(e, enc_ubfm(1, 17, va, 12, 11 + __builtin_ctz(A64_DTLB_ENTRIES)));
+    ei(e, 0x8a403000u | (va << 16) | (REG_MASK << 5) | 17); /* and x17, mask, va, lsr #12 */
     ei(e, enc_addr(17, REG_DTLB, 17) | (6u << 10));
     ei(e, enc_ldstp64(1, 0, 0, 2, 17, need == 2 ? offsetof(FastPage, write_tag) : 0));
     ei(e, 0xca703000u);                          /* eon x0, x0, x16, lsr #12 */
@@ -1712,11 +1714,11 @@ static void emit_vop(BE *be, const IROp *o) {
             }
             if (vclass == VC_SATN) {
                 /* Accumulate only this narrowing's QC bit in the guest. */
-                ei(e, 0xd53b4423u);              /* mrs x3, fpsr */
+                ei(e, 0xd53b4431u);              /* mrs x17, fpsr */
                 ei(e, 0xd51b443fu);              /* msr fpsr, xzr */
                 ei(e, w);
                 ei(e, 0xd53b4430u);              /* mrs x16, fpsr */
-                ei(e, 0xd51b4423u);              /* msr fpsr, x3 */
+                ei(e, 0xd51b4431u);              /* msr fpsr, x17 */
                 ei(e, enc_ldr(2, 17, 28, offsetof(CPU, fpsr)));
                 ei(e, enc_orr(0, 17, 17, 16));
                 ei(e, enc_str(2, 17, 28, offsetof(CPU, fpsr)));

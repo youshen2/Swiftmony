@@ -125,7 +125,7 @@ static void interpreterState(const char *firmware) {
     p.cpu.pc = 0x20000;
     auto run = [&](u64 limit) {
         pd_run(&p.cpu, g.kernel.decoded.get(), reinterpret_cast<const u8 *>(code), &p.exception, limit,
-               p.vm->fast.data(), nullptr);
+               p.vm->dtlb(), nullptr);
     };
     run(5);
     assert(!p.exception && p.cpu.x[3] == 1 && p.cpu.pc == 0x20014 && p.cpu.icount == 5);
@@ -209,7 +209,14 @@ static void chainedPages(const char *firmware) {
     auto image = std::make_shared<Storage>(std::move(bytes), true);
     p.vm->install(pc, {pc + 2 * pageSize, Read | Execute, false, image, 0, "/system/test"});
     p.map(Guest::buffer + pageSize, pageSize, Read | Write);
-    for (auto address : {Guest::buffer, Guest::buffer + pageSize - 1}) {
+    // Reuse the same native blocks after growing the renderer's table.
+    constexpr u64 high = Guest::buffer + A64_DTLB_ENTRIES * pageSize;
+    p.map(high, pageSize, Read | Write);
+    for (auto address : {Guest::buffer, high, Guest::buffer + pageSize - 1}) {
+        if (address == high) {
+            p.vm->expandTranslations();
+            assert(p.vm->index(high) != p.vm->index(Guest::buffer));
+        }
         u64 zero = 0;
         p.put(address, &zero, sizeof zero);
         auto before = p.cpu.icount;

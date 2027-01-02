@@ -85,6 +85,20 @@ void AddressSpace::split(u64 at) {
     regions.emplace_hint(next, at, std::move(right));
 }
 
+// A renderer touches a much larger working set than a service. Switch
+// all three arrays together at its first GPU syscall, outside native code.
+void AddressSpace::expandTranslations() {
+    constexpr size_t count = 4 * A64_DTLB_ENTRIES;
+    if (cache.size() == count)
+        return;
+    std::vector<Translation> first(count), second(count);
+    std::vector<FastSet> tags(count);
+    cache.swap(first);
+    alternate.swap(second);
+    fast.swap(tags);
+    indexMask = count - 1;
+}
+
 void AddressSpace::invalidate(const Storage *file) {
     for (size_t i = 0; i < cache.size(); ++i) {
         if (cache[i].file == file) {
@@ -104,7 +118,7 @@ void AddressSpace::invalidate(u64 at, u64 end) {
     auto affected = [&](u64 base) { return base >= at && base < end; };
     auto limit = std::min(end, at + cache.size() * pageSize);
     for (auto address = at; address < limit; address += pageSize) {
-        auto i = (address >> 12) % cache.size();
+        auto i = index(address);
         if (affected(alternate[i].base)) {
             alternate[i] = {};
             fast[i].second = {};
