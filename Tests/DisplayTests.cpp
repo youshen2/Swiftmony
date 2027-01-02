@@ -2,16 +2,17 @@
 #include "Devices/PixelFormat.hpp"
 
 void displayTests(const char *firmware) {
-    // A padded, unaligned second row and a partial vector at each row end.
-    u8 bytes[79 * 2];
+    // Include row padding, a partial vector, and shared chroma on odd rows.
+    u8 bytes[79 * 3];
     for (size_t i = 0; i < sizeof(bytes); ++i)
-        bytes[i] = i;
-    for (int format : {11, 19, 20}) {
+        bytes[i] = i * 53;
+    for (int format : {11, 19, 20, 22, 23, 24, 25}) {
         panel::Pixels source;
-        assert(source.attach({0, 19, 79, 2, sizeof(bytes), format}, bytes, sizeof(bytes)));
-        panel::Color converted[38];
+        int pitch = panel::isYuv(format) ? 24 : 79;
+        assert(source.attach({0, 19, pitch, 3, sizeof(bytes), format}, bytes, sizeof(bytes)));
+        panel::Color converted[57];
         source.copyRGBA(converted);
-        for (int i = 0; i < 38; ++i) {
+        for (int i = 0; i < 57; ++i) {
             auto expected = source.at(i % 19, i / 19);
             assert(!memcmp(&converted[i], &expected, sizeof(expected)));
         }
