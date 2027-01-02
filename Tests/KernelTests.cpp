@@ -142,11 +142,17 @@ static void interpreterState(const char *firmware) {
     // The timer observes only the instructions before MRS.
     u32 code[pageSize / 4] = {0x91000421, 0x91000421, 0x91000421, 0x91000421, 0xd53be043, 0xf9400022};
     p.cpu.cntkctl_el1 = 2;
-    p.cpu.pc = 0x20000;
     auto run = [&](u64 limit) {
         pd_run(&p.cpu, g.kernel.decoded.get(), reinterpret_cast<const u8 *>(code), &p.exception, limit,
                p.vm->dtlb(), nullptr, false);
     };
+    // The compare fast path must stop before fetching across a page boundary.
+    code[pageSize / 4 - 1] = 0xf100003f; // cmp x1, #0
+    p.cpu.pc = 0x20ffc;
+    run(2);
+    assert(!p.exception && p.cpu.cur_insn_pc == 0x20ffc && p.cpu.pc == 0x21000 && p.cpu.icount == 1);
+    p.cpu.pc = 0x20000;
+    p.cpu.icount = 0;
     run(5);
     assert(!p.exception && p.cpu.x[3] == 1 && p.cpu.pc == 0x20014 && p.cpu.icount == 5);
     run(8);

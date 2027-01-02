@@ -621,11 +621,10 @@ static inline bool pd_write128(CPU *c, DataTLB dtlb, u64 va, const V128 *value) 
  * Loads write Rt after a successful access. Base writeback requires all
  * accesses to succeed, and a data abort restarts at the current instruction.
  *
- * Each handler ends in NEXT, which fetches/validates/dispatches the next
- * instruction itself (computed goto). Replicating the dispatch jump into
- * every handler gives each one its own branch-predictor slot that learns the
- * guest's instruction sequencing; a single shared switch site mispredicts
- * nearly every dispatch. pd_run executes instructions back-to-back and
+ * Each handler fetches, validates and dispatches its successor with a
+ * computed goto. Replicating the jump gives each handler its own
+ * branch-predictor slot that learns the guest's instruction sequencing.
+ * pd_run executes instructions back-to-back and
  * returns on exception, instruction cache miss or quantum end. */
 u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 limit,
            DataTLB dtlb, BranchHistory *history, bool followPages) {
@@ -851,30 +850,53 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
 #endif
     };
 #pragma GCC diagnostic pop
-    const PDEnt *e;
+    PDEnt *e;
     u32 insn;
     u64 pc = c->pc, count = c->icount, current;
 
-/* Give each expansion a distinct, instruction-free compiler barrier.
- * Otherwise Clang folds most handler tails into one indirect branch. */
-#define DISPATCH do { \
+/* Validate even on consecutive hits. Funnel misses into one cold refill. */
+#define FETCH do { \
         current = pc; \
         memcpy(&insn, page + (pc & 4092), 4); \
         pc += 4; \
-        e = pd_lookup(slots, current, insn); \
+        e = slots + ((current & 4092) >> 2); \
+        if (UNLIKELY(e->insn != insn)) goto refill; \
+    } while (0)
+
+/* Give each expansion a distinct, instruction-free compiler barrier.
+ * Otherwise Clang folds most handler tails into one indirect branch. */
+#define RUN do { \
         __asm__ volatile("" :: "i"(__COUNTER__)); \
         goto *pd_tab[e->op]; \
     } while (0)
+#define DISPATCH do { FETCH; RUN; } while (0)
 
-#define NEXT do { \
-        if (UNLIKELY(++count >= limit || ((pc - fetchPageBase) & ~4092ULL))) \
-            goto done; \
+/* A branch or fallback can change any PC bit, including alignment. A
+ * sequential instruction can only leave the page at the next boundary. */
+#define TARGET do { \
+        if (UNLIKELY((++count >= limit) | ((pc & ~4092ULL) != fetchPageBase))) goto done; \
         DISPATCH; \
+    } while (0)
+#define ADVANCE do { \
+        if (UNLIKELY((++count >= limit) | !(pc & 4095))) goto done; \
+        FETCH; \
+    } while (0)
+#define NEXT do { ADVANCE; RUN; } while (0)
+
+/* Common successors can use a direct jump after the usual validation. */
+#define THEN(opcode) do { \
+        ADVANCE; \
+        if (e->op == PD_##opcode) goto L_##opcode; \
+        RUN; \
     } while (0)
 
 #define ACCESS(op) do { if (UNLIKELY(!(op))) goto fault; } while (0)
 
     DISPATCH;
+
+refill:
+    pd_fill(e, insn);
+    goto *pd_tab[e->op];
 
 L_GENERIC:
     c->cur_insn_pc = current;
@@ -886,7 +908,7 @@ L_GENERIC:
         c->icount = count + 1;
         return insn;
     }
-    NEXT;
+    TARGET;
 L_SVC:
     c->cur_insn_pc = current;
     c->pc = pc;
@@ -918,11 +940,11 @@ L_REV32:
 
     /* ---- branches ---- */
 L_B:
-    pc = current + e->imm; NEXT;
+    pc = current + e->imm; TARGET;
 L_BL:
         set_x(c, 30, current + 4);
         pc = current + e->imm;
-        NEXT;
+        TARGET;
 #define BRANCH(taken) do { \
         if (taken) pc = current + e->imm; \
         else if (history) { \
@@ -932,34 +954,34 @@ L_BL:
     } while (0)
 L_BCOND:
     BRANCH(cond_holds(c, e->rd));
-    NEXT;
+    TARGET;
 L_CBZ64:
     BRANCH(reg_x(c, e->rd) == 0);
-    NEXT;
+    TARGET;
 L_CBZ32:
     BRANCH((u32)reg_x(c, e->rd) == 0);
-    NEXT;
+    TARGET;
 L_CBNZ64:
     BRANCH(reg_x(c, e->rd) != 0);
-    NEXT;
+    TARGET;
 L_CBNZ32:
     BRANCH((u32)reg_x(c, e->rd) != 0);
-    NEXT;
+    TARGET;
 L_TBZ:
     BRANCH(!((reg_x(c, e->rd) >> e->rm) & 1));
-    NEXT;
+    TARGET;
 L_TBNZ:
     BRANCH(((reg_x(c, e->rd) >> e->rm) & 1));
-    NEXT;
+    TARGET;
 #undef BRANCH
 L_BR:
-    pc = reg_x(c, e->rn); NEXT;
+    pc = reg_x(c, e->rn); TARGET;
 L_BLR:
     {
         u64 tgt = reg_x(c, e->rn);           /* read before writing x30 */
         set_x(c, 30, current + 4);
         pc = tgt;
-        NEXT;
+        TARGET;
     }
 
     /* ---- add/sub immediate ---- */
@@ -984,12 +1006,12 @@ L_ADDS32I:
 L_SUBS64I:
     {   /* imm stored pre-inverted (~imm) */
         u32 fl; u64 r = pd_awc(reg_xsp(c, e->rn), e->imm, 1, true, &fl);
-        c->nzcv = fl; set_x(c, e->rd, r); NEXT;
+        c->nzcv = fl; set_x(c, e->rd, r); THEN(BCOND);
     }
 L_SUBS32I:
     {
         u32 fl; u64 r = pd_awc(reg_xsp(c, e->rn), e->imm, 1, false, &fl);
-        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT;
+        c->nzcv = fl; set_x(c, e->rd, (u32)r); THEN(BCOND);
     }
 
     /* ---- logical immediate (imm = wmask, already width-truncated) ---- */
@@ -1008,12 +1030,12 @@ L_EOR32I:
 L_ANDS64I:
     {
         u64 r = reg_x(c, e->rn) & e->imm;
-        pd_logical_flags(c, r, true); set_x(c, e->rd, r); NEXT;
+        pd_logical_flags(c, r, true); set_x(c, e->rd, r); THEN(BCOND);
     }
 L_ANDS32I:
     {
         u64 r = (u32)(reg_x(c, e->rn) & e->imm);
-        pd_logical_flags(c, r, false); set_x(c, e->rd, r); NEXT;
+        pd_logical_flags(c, r, false); set_x(c, e->rd, r); THEN(BCOND);
     }
 
     /* ---- move wide / PC-relative ---- */
@@ -1099,12 +1121,12 @@ L_EON32:
 L_ANDS64:
     {
         u64 r = reg_x(c, e->rn) & reg_x(c, e->rm);
-        pd_logical_flags(c, r, true); set_x(c, e->rd, r); NEXT;
+        pd_logical_flags(c, r, true); set_x(c, e->rd, r); THEN(BCOND);
     }
 L_ANDS32:
     {
         u64 r = (u32)(reg_x(c, e->rn) & reg_x(c, e->rm));
-        pd_logical_flags(c, r, false); set_x(c, e->rd, r); NEXT;
+        pd_logical_flags(c, r, false); set_x(c, e->rd, r); THEN(BCOND);
     }
 L_BICS64:
     {
@@ -1158,12 +1180,12 @@ L_ADDS32R:
 L_SUBS64R:
     {
         u32 fl; u64 r = pd_awc(reg_x(c, e->rn), ~reg_x(c, e->rm), 1, true, &fl);
-        c->nzcv = fl; set_x(c, e->rd, r); NEXT;
+        c->nzcv = fl; set_x(c, e->rd, r); THEN(BCOND);
     }
 L_SUBS32R:
     {
         u32 fl; u64 r = pd_awc(reg_x(c, e->rn), ~reg_x(c, e->rm), 1, false, &fl);
-        c->nzcv = fl; set_x(c, e->rd, (u32)r); NEXT;
+        c->nzcv = fl; set_x(c, e->rd, (u32)r); THEN(BCOND);
     }
 
     /* ---- add/sub shifted register with shift (imm = type<<6|amt) ---- */
@@ -1705,6 +1727,11 @@ done:
     c->icount = count;
     return insn;
 #undef ACCESS
+#undef THEN
 #undef NEXT
+#undef ADVANCE
+#undef TARGET
 #undef DISPATCH
+#undef RUN
+#undef FETCH
 }
