@@ -1123,12 +1123,14 @@ static void controlGroups(const char *firmware) {
     assert(thread.groupPath(root) == top && p.groupPath(root) == root);
     assert(thread.rendering() && !p.rendering());
     // Only a new foreground leader may extend an ongoing input window.
-    g.kernel.interactionUntil = 1'000'000'000;
-    assert(!g.kernel.interacting(1'100'000'000));
+    auto tick = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    g.kernel.interactionUntil = tick;
+    assert(!g.kernel.interacting(tick));
     assert(p.writeControl(top + "/cgroup.procs", "0") == 1);
     g.kernel.elapsed += 3'000'000'000;
-    assert(p.rendering() && g.kernel.interacting(4'000'000'000));
-    assert(!g.kernel.interacting(5'000'000'000));
+    auto end = g.kernel.launchUntil;
+    assert(p.rendering() && g.kernel.interacting(tick + 5'000'000'000));
+    assert(!g.kernel.interacting(end));
     // Rewriting the same cpuset must not keep a dormant client boosted.
     assert(p.writeControl(top + "/cgroup.procs", "0") == 1);
     g.kernel.elapsed += 1'000'000'000;
@@ -1142,6 +1144,7 @@ static void controlGroups(const char *firmware) {
     assert(thread.groupPath(root) == root && p.groupPath(root) == root);
     assert(!thread.rendering() && !p.rendering());
     assert(p.writeControl(top + "/tasks", "0") == 1 && p.rendering());
+    assert(g.kernel.launchUntil == end);
 }
 
 static void threadQoS(const char *firmware) {

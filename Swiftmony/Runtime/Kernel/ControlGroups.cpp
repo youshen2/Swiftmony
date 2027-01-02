@@ -150,8 +150,15 @@ s64 Process::writeControl(const std::string &path, std::string input) {
                     task.topAppUntil = 0;
                 } else if (!task.topAppUntil) {
                     task.topAppUntil = task.now() + 4'000'000'000;
-                    if (task.pid == task.tid && kernel->interactionUntil && !task.group->drivesUI())
-                        kernel->interactionElapsed = UINT64_MAX;
+                    // Starting a process can use up much of the input window
+                    // before the app even reaches top-app. Allow one launch
+                    // per interaction without moving the animation deadline.
+                    if (task.pid == task.tid && kernel->interactionUntil && !kernel->launchUntil &&
+                        !task.group->drivesUI()) {
+                        auto tick = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+                        if (tick < kernel->interactionUntil + 4'000'000'000)
+                            kernel->launchUntil = tick + 6'000'000'000;
+                    }
                 }
             }
             if (g.controller == "freezer")
