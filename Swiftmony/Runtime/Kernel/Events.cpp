@@ -31,6 +31,29 @@ std::shared_ptr<EventSource> pollSource(const Descriptor &file) {
     return {};
 }
 
+// Keep each set's own EPOLL_CTL revision as well as its active leaves.
+// Nested sets can share a subtree. Never retain the watched descriptors.
+bool trackPollSet(const std::shared_ptr<Events> &set, std::vector<std::shared_ptr<EventSource>> &sources) {
+    if (std::find(sources.begin(), sources.end(), set) != sources.end())
+        return true;
+    sources.push_back(set);
+    for (auto &[_, watch] : set->watches) {
+        if (!watch.events)
+            continue;
+        auto file = watch.handle.lock();
+        if (!file)
+            continue;
+        if (file->events && file->file.path == "epoll") {
+            if (!trackPollSet(file->events, sources))
+                return false;
+        } else if (auto source = pollSource(*file))
+            sources.push_back(std::move(source));
+        else
+            return false;
+    }
+    return true;
+}
+
 // A counter can be drained and refilled between two epoll_wait calls.
 // Nested polls inspect pending edges without consuming the inner event.
 u32 watchEvents(Watch &watch, const GuestHandle &file, u32 ready, bool consume) {
@@ -346,19 +369,7 @@ s64 Process::eventCall() {
         if (ms > 0)
             duration = ms * 1000000ull;
     }
-    // Include the set itself for EPOLL_CTL changes. Retain only the event
-    // state so the wait cannot prolong the life of a watched descriptor.
-    eventSources.push_back(h->events);
-    for (auto &[_, watch] : e.watches) {
-        if (!watch.events)
-            continue;
-        auto file = watch.handle.lock();
-        auto source = file ? pollSource(*file) : nullptr;
-        if (!source) {
-            eventSources.clear();
-            break;
-        }
-        eventSources.push_back(std::move(source));
-    }
+    if (!trackPollSet(h->events, eventSources))
+        eventSources.clear();
     return suspend(Wait::IO, duration);
 }
