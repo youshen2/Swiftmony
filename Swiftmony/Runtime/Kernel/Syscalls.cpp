@@ -131,6 +131,18 @@ s64 Process::filesCall() {
             d->binderIndex = 2;
         if (d->file.path == "/dev/ashmem")
             d->bytes = std::make_shared<Storage>(scratch->available);
+        if (d->file.path == "/dev/watchdog") {
+            auto &node = *d->inode;
+            if (!(capabilities[0] & 2) && uid != (int)node.uid && gid != (int)node.gid &&
+                std::find(groups.begin(), groups.end(), node.gid) == groups.end())
+                return -13;
+            auto &wd = kernel->watchdog;
+            if (!wd.owner.expired())
+                return -16;
+            wd.owner = d;
+            wd.enabled = true;
+            wd.ping(now());
+        }
         if (d->file.path == "/dev/input/event0" || d->file.path == "/dev/input/event1" ||
             d->file.path == "/dev/input/event2" || d->file.path == "/dev/input/event3") {
             d->input = std::make_shared<InputStream>();
@@ -631,7 +643,8 @@ s64 Process::filesCall() {
         else if (S_ISCHR(f.mode)) {
             // Linux misc devices must have a stable, non-zero st_rdev. OHOS libutils
             // compares this value before accepting a transferred ashmem descriptor.
-            static const std::map<std::string, int> misc = {{"/dev/ashmem", 58},
+            static const std::map<std::string, int> misc = {{"/dev/watchdog", 130},
+                                                            {"/dev/ashmem", 58},
                                                             {"/dev/binder", 59},
                                                             {"/dev/hwbinder", 60},
                                                             {"/dev/vndbinder", 61},
@@ -690,6 +703,8 @@ s64 Process::filesCall() {
     if (d.input && (nr == 63 || (nr == 29 && ((x[1] >> 8) & 255) == 'E')))
         return inputCall(d);
     if (nr == 29) {
+        if (d.file.path == "/dev/watchdog")
+            return kernel->watchdog.control(*this, (u32)x[1], x[2]);
         if (d.file.path.starts_with("/proc/") && d.file.path.ends_with("/sched_qos_ctrl"))
             return qosCall((u32)x[1], x[2]);
         // FS_IOC_FSGETXATTR / FS_IOC_FSSETXATTR. The storage daemon tags
@@ -787,6 +802,13 @@ s64 Process::filesCall() {
             std::string s(n, '\0');
             if (!transfer(address, s.data(), n, false, Read))
                 return -14;
+            if (d.file.path == "/dev/watchdog") {
+                if (!(d.flags & 3))
+                    return -9;
+                if (n)
+                    kernel->watchdog.ping(now());
+                return n;
+            }
             if (d.control)
                 return (d.flags & 3) ? writeControl(d.file.path, std::move(s)) : -9;
             if (policyLoad) {

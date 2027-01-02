@@ -115,6 +115,9 @@ struct Scratch {
         nodes["/dev/swiftmony/video"] = makeNode(S_IFCHR | 0660);
         nodes["/dev/swiftmony/audio"] = makeNode(S_IFCHR | 0660);
         nodes["/dev/swiftmony/keys"] = makeNode(S_IFCHR | 0400);
+        auto watchdog = makeNode(S_IFCHR | 0660);
+        watchdog->uid = watchdog->gid = 1100;
+        nodes["/dev/watchdog"] = watchdog;
         inputDevices();
         powerDevices();
         nodes["/sys/devices/system/cpu"] = makeNode(S_IFDIR | 0755);

@@ -7,6 +7,7 @@
 #include <set>
 
 struct Process;
+struct Descriptor;
 struct SMDevice;
 struct InputStream;
 struct Graphics;
@@ -35,6 +36,15 @@ struct GuestTimer {
     u64 value = 0, expiry = 0, interval = 0;
     int overrun = 0;
     bool relative = false;
+};
+struct GuestWatchdog {
+    std::weak_ptr<Descriptor> owner;
+    int timeout = 60, pretimeout = 0, status = 0;
+    u64 deadline = 0, alert = 0;
+    bool enabled = false;
+    void ping(u64 now);
+    void check(Process &init);
+    int control(Process &p, u32 request, u64 address);
 };
 struct ResourceLimit {
     u64 current = UINT64_MAX, maximum = UINT64_MAX;
@@ -100,6 +110,7 @@ struct Kernel {
     std::shared_ptr<Policy> policy;
     std::shared_ptr<CodeTrust> codeTrust;
     SMDevice *device = nullptr;
+    GuestWatchdog watchdog;
     std::vector<std::weak_ptr<InputStream>> inputs;
     std::vector<std::weak_ptr<FileNotifications>> watchers;
     u32 renameCookie = 0;

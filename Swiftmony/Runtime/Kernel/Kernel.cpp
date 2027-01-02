@@ -204,6 +204,8 @@ void Kernel::run(std::unique_ptr<Process> root) {
     while (!tasks.empty()) {
         if (device->inputReady)
             deliverInput();
+        if (watchdog.alert && now() >= watchdog.alert)
+            watchdog.check(*tasks.begin()->second);
         // New threads join the next round. Reaping is the only operation
         // that removes tasks, and happens after the whole round completes.
         if (round.size() != tasks.size()) {

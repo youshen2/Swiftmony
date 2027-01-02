@@ -352,6 +352,36 @@ static void chainedPages(const char *firmware) {
     }
 }
 
+static void watchdog(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto &wd = g.kernel.watchdog;
+    p.uid = p.gid = 1100;
+    p.capabilities[0] = 0;
+    auto open = [&] { return Guest::call(p, 56, -100, g.text("/dev/watchdog"), 2); };
+    auto fd = open();
+    auto alias = Guest::call(p, 23, fd);
+    assert(fd >= 0 && alias >= 0 && Guest::call(p, 57, fd) == 0 && open() == -16);
+    auto control = [&](u32 command, int value = 0) {
+        p.put(Guest::buffer, &value, sizeof value);
+        return Guest::call(p, 29, alias, command, Guest::buffer);
+    };
+    assert(control(0xc0045706, 30) == 0 && control(0xc0045708, 30) == -22);
+    assert(control(0xc0045708, 5) == 0);
+    g.kernel.elapsed += 25'000'000'000;
+    assert(wd.alert == p.now() && control(0x8004570a) == 0 && p.get<int>(Guest::buffer) == 5);
+    wd.check(p);
+    assert(control(0x80045701) == 0 && (p.get<int>(Guest::buffer) & 0x200));
+    assert(wd.alert == wd.deadline && control(0x80045705) == 0);
+    g.kernel.elapsed += 10'000'000'000;
+    assert(Guest::call(p, 64, alias, Guest::buffer, 1) == 1);
+    g.kernel.elapsed += 30'000'000'000;
+    assert(wd.deadline == p.now());
+    wd.check(p);
+    assert(!wd.alert && control(0x5705) == 0 && wd.alert);
+    assert(Guest::call(p, 57, alias) == 0 && wd.owner.expired() && open() >= 0);
+}
+
 static void eventWaits(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -608,6 +638,7 @@ int main(int argc, char **argv) {
     interpreterState(argv[1]);
     executableImages(argv[1]);
     chainedPages(argv[1]);
+    watchdog(argv[1]);
     eventWaits(argv[1]);
     counterEdges(argv[1]);
     binderWaits(argv[1]);
