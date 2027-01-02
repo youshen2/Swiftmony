@@ -48,7 +48,7 @@ struct Process : Machine {
         // and descriptor closures. Pollers can also watch unrelated I/O.
         if (wait == Wait::Binder)
             return kernel->binderRevision + table->closed;
-        // A fully tracked epoll set cannot become ready on unrelated I/O.
+        // Fully tracked poll sets cannot become ready on unrelated I/O.
         // Timed wakeups and signals are handled separately by the scheduler.
         if (!eventSources.empty()) {
             u64 token = table->closed;

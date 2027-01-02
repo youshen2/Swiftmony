@@ -37,22 +37,22 @@ std::shared_ptr<EventSource> pollSource(const Descriptor &file) {
 
 // Keep each set's own EPOLL_CTL revision as well as its active leaves.
 // Nested sets can share a subtree. Never retain the watched descriptors.
-bool trackPollSet(const std::shared_ptr<Events> &set, std::vector<std::shared_ptr<EventSource>> &sources) {
+bool trackPoll(const Descriptor &file, std::vector<std::shared_ptr<EventSource>> &sources) {
+    if (!file.events || file.file.path != "epoll") {
+        auto source = pollSource(file);
+        if (!source)
+            return false;
+        sources.push_back(std::move(source));
+        return true;
+    }
+    auto &set = file.events;
     if (std::find(sources.begin(), sources.end(), set) != sources.end())
         return true;
     sources.push_back(set);
     for (auto &[_, watch] : set->watches) {
         if (!watch.events)
             continue;
-        auto file = watch.handle.lock();
-        if (!file)
-            continue;
-        if (file->events && file->file.path == "epoll") {
-            if (!trackPollSet(file->events, sources))
-                return false;
-        } else if (auto source = pollSource(*file))
-            sources.push_back(std::move(source));
-        else
+        if (auto child = watch.handle.lock(); child && !trackPoll(*child, sources))
             return false;
     }
     return true;
@@ -188,12 +188,27 @@ s64 Process::eventCall() {
         u64 count = poll ? x[1] : x[0], timespec = poll ? x[2] : x[4];
         if (count > (poll ? group->limits[7].current : DescriptorTable::limit))
             return -22;
+        u64 duration = timespec ? get<Time>(timespec).nanos() : 0;
+        bool expired = timeout() || (timespec && !duration);
+        if (!count)
+            return expired ? 0 : suspend(Wait::Timer, duration);
         int hits = 0;
+        // Keep partial subscriptions local in case a guest buffer faults.
+        // Reuse the previous wait's allocation across retries.
+        decltype(eventSources) sources;
+        sources.swap(eventSources);
+        bool tracked = !expired;
+        auto check = [&](int fd) {
+            auto file = table->get(fd);
+            if (tracked && !hits && file)
+                tracked = trackPoll(*file, sources);
+            return ready(file);
+        };
         if (poll) {
             for (size_t i = 0; i < count; ++i) {
                 auto addr = x[0] + i * sizeof(PollFd);
                 auto p = get<PollFd>(addr);
-                p.returned = p.fd < 0 ? 0 : (ready(table->get(p.fd)) & (p.events | Hangup | Error | Invalid));
+                p.returned = p.fd < 0 ? 0 : (check(p.fd) & (p.events | Hangup | Error | Invalid));
                 put(addr + 6, &p.returned, 2);
                 if (p.returned)
                     ++hits;
@@ -212,7 +227,7 @@ s64 Process::eventCall() {
                     auto &word = masks[i][n / 64];
                     if (!(word & bit))
                         continue;
-                    int r = ready(table->get(n));
+                    int r = check(n);
                     if (r & Invalid)
                         return -9;
                     if (r & (i == 0 ? In | Hangup | Error : i == 1 ? Out | Error : 2))
@@ -221,14 +236,15 @@ s64 Process::eventCall() {
                         word &= ~bit;
                 }
             }
-            if (hits || timeout() || (timespec && !get<Time>(timespec).nanos()))
+            if (hits || expired)
                 for (int i = 0; i < 3; ++i)
                     if (x[1 + i])
                         put(x[1 + i], masks[i].data(), words * 8);
         }
-        u64 duration = timespec ? get<Time>(timespec).nanos() : 0;
-        if (hits || timeout() || (timespec && !duration))
+        if (hits || expired)
             return hits;
+        if (tracked)
+            eventSources.swap(sources);
         return suspend(Wait::IO, duration);
     }
     auto h = table->get(fd);
@@ -366,7 +382,7 @@ s64 Process::eventCall() {
         if (ms > 0)
             duration = ms * 1000000ull;
     }
-    if (!trackPollSet(h->events, eventSources))
+    if (!trackPoll(*h, eventSources))
         eventSources.clear();
     return suspend(Wait::IO, duration);
 }

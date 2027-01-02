@@ -526,6 +526,35 @@ static void eventWaits(const char *firmware) {
     assert((s64)p.cpu.x[0] == -9);
 }
 
+static void pollWaits(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto &other = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x500 | 17));
+    constexpr auto addr = Guest::buffer;
+    auto fd = Guest::call(p, 19), otherFD = Guest::call(p, 19);
+    u64 value = 1;
+    p.put(addr, &value, 8);
+    for (int nr : {72, 73}) {
+        auto mask = nr == 72 ? 1ull << fd : (1ull << 32) | fd;
+        p.put(addr + 8, &mask, 8);
+        if (nr == 72)
+            Guest::call(p, nr, fd + 1, addr + 8);
+        else
+            Guest::call(p, nr, addr + 8, 1);
+        assert(p.wait == Process::Wait::IO);
+        assert(Guest::call(other, 64, otherFD, addr, 8) == 8 && p.waitRevision == p.waitToken());
+        assert(Guest::call(other, 64, fd, addr, 8) == 8 && p.waitRevision != p.waitToken());
+        p.dispatch();
+        assert(p.cpu.x[0] == 1 && p.eventSources.empty());
+        assert(p.get<u64>(addr + 8) == (nr == 72 ? mask : mask | (1ull << 48)));
+        assert(Guest::call(p, 63, fd, addr + 16, 8) == 8);
+    }
+    u64 delay[] = {0, 500000};
+    p.put(addr, delay, sizeof delay);
+    Guest::call(p, 73, 0, 0, addr);
+    assert(p.wait == Process::Wait::Timer && p.deadline == p.now() + delay[1]);
+}
+
 static void socketEdges(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -893,6 +922,7 @@ int main(int argc, char **argv) {
     chainedPages(argv[1]);
     watchdog(argv[1]);
     eventWaits(argv[1]);
+    pollWaits(argv[1]);
     socketEdges(argv[1]);
     ueventEdges(argv[1]);
     counterEdges(argv[1]);
