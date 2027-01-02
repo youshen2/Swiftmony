@@ -106,6 +106,7 @@ void Process::dispatch() {
         case 65:
         case 66:
         case 68:
+        case 74:
         case 86:
         case 93:
         case 94:
@@ -167,6 +168,7 @@ void Kernel::reap() {
             if (driver)
                 driver->exit(p.pid, p.tid, last);
         if (last) {
+            ++exitActivity->revision;
             ++binderRevision; // exit can queue dead replies and death notifications
             auto parent = find(p.group->parent);
             if (parent) {

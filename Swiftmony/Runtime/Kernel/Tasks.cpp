@@ -89,6 +89,7 @@ s64 Process::cloneTask() {
         child->group->resetUI();
         child->group->parent = (flags & 0x8000) ? group->parent : pid;
         child->group->pending = 0;
+        child->group->signalActivity = std::make_shared<EventSource>();
         child->group->signals.clear();
         child->group->exitSignal = flags & 255;
         child->group->children.clear();
@@ -325,6 +326,7 @@ int Kernel::signal(int id, int sig, bool thread, const SignalInfo *info) {
         queue.push_back(*info);
     }
     pending |= 1ull << (sig - 1);
+    ++target->group->signalActivity->revision;
     // A shared signal can be taken by any unmasked thread of the group.
     if (thread && target->roundIndex < waitHints.size())
         waitHints[target->roundIndex] = {};

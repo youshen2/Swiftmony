@@ -1467,6 +1467,7 @@ s64 Process::processCall() {
             group->childrenTime += it->second.cpuTime;
             group->childrenRSS = std::max(group->childrenRSS, it->second.maxRSS);
             children.erase(it);
+            ++kernel->exitActivity->revision;
         }
         return byId ? 0 : id;
     }

@@ -37,7 +37,17 @@ std::shared_ptr<EventSource> pollSource(const Descriptor &file) {
 
 // Keep each set's own EPOLL_CTL revision as well as its active leaves.
 // Nested sets can share a subtree. Never retain the watched descriptors.
-bool trackPoll(const Descriptor &file, std::vector<std::shared_ptr<EventSource>> &sources) {
+bool trackPoll(Process &p, const Descriptor &file, std::vector<std::shared_ptr<EventSource>> &sources) {
+    if (file.observedPid) {
+        sources.push_back(p.kernel->exitActivity);
+        return true;
+    }
+    if (file.events && file.file.path == "signalfd") {
+        // The mask belongs to the shared file, pending signals to the reader.
+        sources.push_back(file.events);
+        sources.push_back(p.group->signalActivity);
+        return true;
+    }
     if (!file.events || file.file.path != "epoll") {
         auto source = pollSource(file);
         if (!source)
@@ -52,7 +62,7 @@ bool trackPoll(const Descriptor &file, std::vector<std::shared_ptr<EventSource>>
     for (auto &[_, watch] : set->watches) {
         if (!watch.events)
             continue;
-        if (auto child = watch.handle.lock(); child && !trackPoll(*child, sources))
+        if (auto child = watch.handle.lock(); child && !trackPoll(p, *child, sources))
             return false;
     }
     return true;
@@ -93,8 +103,8 @@ bool loopsBack(const GuestHandle &child, const GuestHandle &parent, int depth = 
 } // namespace
 
 s64 Process::waitForIO(const Descriptor &file, u64 duration) {
-    if (auto source = pollSource(file))
-        eventSources.push_back(std::move(source));
+    if (!trackPoll(*this, file, eventSources))
+        eventSources.clear();
     return suspend(Wait::IO, duration);
 }
 
@@ -207,7 +217,7 @@ s64 Process::eventCall() {
         auto check = [&](int fd) {
             auto file = table->get(fd);
             if (tracked && !hits && file)
-                tracked = trackPoll(*file, sources);
+                tracked = trackPoll(*this, *file, sources);
             return ready(file);
         };
         if (poll) {
@@ -258,7 +268,10 @@ s64 Process::eventCall() {
         return h ? -22 : -9;
     auto &e = *h->events;
     if (nr == 74) {
+        if (h->file.path != "signalfd")
+            return -22;
         e.signalMask = get<u64>(x[1]);
+        ++e.revision;
         return fd;
     }
     if (nr == 86 || nr == 87) {
@@ -388,7 +401,5 @@ s64 Process::eventCall() {
         if (ms > 0)
             duration = ms * 1000000ull;
     }
-    if (!trackPoll(*h, eventSources))
-        eventSources.clear();
-    return suspend(Wait::IO, duration);
+    return waitForIO(*h, duration);
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "EventSource.hpp"
 #include "Memory.hpp"
 #include "NativeBlocks.hpp"
 #include "Processor.hpp"
@@ -55,6 +56,7 @@ struct Group {
     std::map<int, ChildStatus> children;
     std::shared_ptr<std::array<Action, 65>> actions = std::make_shared<std::array<Action, 65>>();
     u64 pending = 0;
+    std::shared_ptr<EventSource> signalActivity = std::make_shared<EventSource>();
     SignalQueue signals;
     std::string name;
     u64 token = 0;
@@ -138,6 +140,7 @@ struct Kernel {
     int nextId = 2, nextRing = 1;
     unsigned nextNamespace = 2, nextMount = 1;
     u64 instructions = 0, revision = 1, binderRevision = 0;
+    std::shared_ptr<EventSource> exitActivity = std::make_shared<EventSource>();
     std::array<u64, Processor::count> busyTime{};
     size_t logged = 0;
     u64 elapsed = 0;

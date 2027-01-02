@@ -562,6 +562,44 @@ static void blockingReads(const char *firmware) {
     transfer(p.get<int>(addr + 64), p.get<int>(addr + 68));
 }
 
+static void processEvents(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    constexpr auto addr = Guest::buffer;
+    u64 mask[] = {1, 42}, bits = 1ull << 9;
+    p.put(addr, mask, sizeof mask);
+    p.put(addr + 16, &bits, 8);
+    p.blocked = ~0ull;
+    auto signals = Guest::call(p, 74, -1, addr + 16, 8);
+    auto set = Guest::call(p, 20), counter = Guest::call(p, 19);
+    int child = (int)Guest::call(p, 220, 0x500 | 17);
+    auto &other = *g.kernel.tasks.at(child);
+    auto process = Guest::call(p, 434, child);
+    assert(Guest::call(p, 21, set, 1, signals, addr) == 0);
+    assert(Guest::call(p, 21, set, 1, process, addr) == 0);
+    Guest::call(p, 22, set, addr + 32, 1, -1);
+    assert(Guest::call(other, 64, counter, addr, 8) == 8 && p.waitRevision == p.waitToken());
+    assert(g.kernel.signal(child, 10) == 0 && p.waitRevision == p.waitToken());
+    assert(g.kernel.signal(p.tid, 10, true) == 0 && p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.cpu.x[0] == 1 && Guest::call(p, 63, signals, addr + 32, 128) == 128);
+    assert(p.get<int>(addr + 32) == 10);
+
+    assert(g.kernel.signal(p.pid, 1) == 0);
+    Guest::call(p, 63, signals, addr + 32, 128);
+    assert(p.wait == Process::Wait::IO);
+    assert(Guest::call(other, 74, signals, addr, 8) == signals && p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.cpu.x[0] == 128 && p.get<int>(addr + 32) == 1);
+    Guest::call(p, 22, set, addr + 32, 1, -1);
+    other.terminate(0, true);
+    g.kernel.reap();
+    assert(p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.cpu.x[0] == 1 && p.ready(p.table->get(process)) == 1);
+    assert(Guest::call(p, 260, child) == child && p.ready(p.table->get(process)) == 17);
+}
+
 static void pollWaits(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -968,6 +1006,7 @@ int main(int argc, char **argv) {
     watchdog(argv[1]);
     eventWaits(argv[1]);
     blockingReads(argv[1]);
+    processEvents(argv[1]);
     pollWaits(argv[1]);
     socketEdges(argv[1]);
     ueventEdges(argv[1]);
