@@ -626,15 +626,16 @@ static u32 enc_cmp(unsigned rn, unsigned rm) { return 0xEB000000u | (rm << 16) |
  * code offsets. Keep the PC in x16 until a miss needs the regular execute check.
  * Each block rechecks the quantum, including those entered from here. */
 static void emit_chain(Emit *e, int return_target) {
-    _Static_assert((A64_ITLB_ENTRIES & (A64_ITLB_ENTRIES - 1)) == 0 && sizeof(CodePage) == 32,
+    _Static_assert((A64_ITLB_ENTRIES & (A64_ITLB_ENTRIES - 1)) == 0 && sizeof(CodeSet) == 64,
                    "code table indexing");
     ei(e, enc_ubfm(1, 1, 16, 12, 11 + __builtin_ctz(A64_ITLB_ENTRIES)));
-    ei(e, enc_addr(0, REG_ITLB, 1) | (5u << 10));
+    ei(e, enc_addr(0, REG_ITLB, 1) | (6u << 10));
     ei(e, enc_andi64(REG_PAGE, 16, 52, 53));         /* pc & ~4092, retain misalignment */
     ei(e, enc_ldstp64(1, 0, 2, 17, 0, offsetof(CodePage, base)));
     ei(e, enc_ldstp64(1, 0, 3, REG_TARGETS, 0, offsetof(CodePage, current)));
     ei(e, enc_cmp(REG_PAGE, 2));
-    u8 *miss = bcond_fwd(e, 1);
+    u8 *other = bcond_fwd(e, 1);
+    const u8 *check = e->rx;
     u8 *empty = cbz_fwd(e, 1, 3);
     /* Both pointers stay valid across page reuse. Overlap the table load
      * with the ticket check, then branch only for a current, hot slot. */
@@ -646,10 +647,17 @@ static void emit_chain(Emit *e, int return_target) {
     u8 *cold = cbz_fwd(e, 0, 2);
     ei(e, enc_addr(17, REG_CODE, 2));
     ei(e, return_target ? 0xD65F03C0u : enc_br(17));
+    /* Keep the primary hit straight-line. Both ways must pass the
+     * same mapping, ticket and entry checks before following a branch. */
+    fwd_here(e, other);
+    ei(e, enc_ldstp64(1, 0, 2, 17, 0, offsetof(CodeSet, second.base)));
+    ei(e, enc_ldstp64(1, 0, 3, REG_TARGETS, 0, offsetof(CodeSet, second.current)));
+    ei(e, enc_cmp(REG_PAGE, 2));
+    s64 delta = (check - e->rx) >> 2;
+    ei(e, 0x54000000u | (((u32)delta & 0x7ffffu) << 5)); /* b.eq check */
     fwd_here(e, cold);
     fwd_here(e, stale);
     fwd_here(e, empty);
-    fwd_here(e, miss);
 }
 /* add/sub Xd,Xn,#imm12 (optionally <<12). Returns 0 if not encodable. */
 static int enc_addsub_imm(Emit *e, int sub, unsigned rd, unsigned rn, u64 imm) {

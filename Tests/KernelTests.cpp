@@ -118,7 +118,8 @@ static void fusedFlags() {
 static void executableImages(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
-    constexpr u64 pc = 0x20000, alias = 0x4802a23000;
+    constexpr u64 pc = 0x20000, alias = pc + 0x4802000000;
+    static_assert((alias - pc) % (pageSize * A64_ITLB_ENTRIES) == 0);
     // Different libraries reuse the same address across exec and unmap.
     for (u32 value : {17, 42}) {
         // ADR, ADRP, a literal load and BL must follow the active mapping.
@@ -132,7 +133,7 @@ static void executableImages(const char *firmware) {
         p.vm->install(pc, {pc + pageSize, Read | Execute, false, image, 0, "/system/test"});
         p.vm->install(alias, {alias + pageSize, Read | Execute, false, image, 0, "/system/test"});
         auto &slot = p.vm->executable[(pc >> 12) % p.vm->executable.size()];
-        assert(!slot.targets);
+        assert(!slot.first.targets && !slot.second.targets);
         for (int i = 0; i < 16; ++i) {
             auto base = (i & 2) ? alias : pc;
             auto entry = base + (i % 2) * 32;
@@ -145,11 +146,11 @@ static void executableImages(const char *firmware) {
             assert(p.cpu.x[9] == value && p.cpu.x[30] == entry + 16 && p.cpu.pc == entry + (i % 2 ? 24 : 20));
         }
         if (g.kernel.nativeBlocks.enabled()) {
-            assert(slot.targets && slot.targets[0]);
-            auto &second = p.vm->executable[(alias >> 12) % p.vm->executable.size()];
-            assert(slot.targets == second.targets);
+            assert(slot.first.base == alias && slot.second.base == pc);
+            assert(slot.first.targets && slot.first.targets[0]);
+            assert(slot.first.targets == slot.second.targets);
             assert(p.vm->protect(alias, alias + pageSize, Read));
-            assert(!second.targets && slot.targets);
+            assert(slot.first.base == pc && slot.first.targets && !slot.second.targets);
         }
     }
 }

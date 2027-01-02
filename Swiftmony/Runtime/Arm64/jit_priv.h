@@ -19,6 +19,7 @@ typedef struct CodePage {
     const u64 *current;
     const u32 *targets;
 } CodePage;
+typedef struct CodeSet { CodePage first, second; } CodeSet;
 typedef struct JBlock {
     u64 pc;
     const u8 *entry;
@@ -28,7 +29,7 @@ typedef struct JBlock {
 typedef struct JitEnv {
     CPU *c;
     const FastSet *dtlb;
-    const CodePage *itlb;
+    const CodeSet *itlb;
     const u32 *targets;
     const u8 *code_base;
     u64 limit;

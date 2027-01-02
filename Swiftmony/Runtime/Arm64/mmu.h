@@ -1,7 +1,7 @@
 #pragma once
 #include "cpu.h"
 #define A64_DTLB_ENTRIES 4096
-#define A64_ITLB_ENTRIES 4096
+#define A64_ITLB_ENTRIES 2048
 /* Each pair holds a complemented page number and the host address bias.
  * A write tag admits both reads and writes, including mixed runs. Write-only
  * mappings use the checked helpers. A zero tag always misses. */

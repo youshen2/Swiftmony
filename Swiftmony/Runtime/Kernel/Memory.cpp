@@ -155,8 +155,10 @@ void AddressSpace::invalidate(u64 at, u64 end) {
     limit = std::min(end, at + executable.size() * pageSize);
     for (auto address = at; address < limit; address += pageSize) {
         auto &code = executable[(address >> 12) % executable.size()];
-        if (affected(code.base))
-            code = {};
+        if (affected(code.second.base))
+            code.second = {};
+        if (affected(code.first.base))
+            code.first = std::exchange(code.second, {});
     }
 }
 

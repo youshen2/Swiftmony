@@ -286,7 +286,10 @@ struct NativeBlocks::Cache {
             ++hits[offset / segmentSize];
         }
         env.targets = page->entries.data();
-        vm.executable[(base >> 12) % vm.executable.size()] = {base, page->ticket, &page->ticket, env.targets};
+        auto &set = vm.executable[(base >> 12) % vm.executable.size()];
+        if (set.first.base != base)
+            set.second = set.first;
+        set.first = {base, page->ticket, &page->ticket, env.targets};
         return memory + offset;
     }
 };
