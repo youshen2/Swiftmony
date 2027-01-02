@@ -172,7 +172,10 @@ static void chainedPages(const char *firmware) {
     u32 stack[] = {0xa94017e4, 0x8b050086, 0xf9000be6, 0x910004c5, 0xf94007e4, 0x910043ff, 0xf94003e7, 0xd4000001};
     // ldr x4,[x9] / str x4,[x9,#8] / ldr x9,[x9,#8] / svc
     u32 mixed[] = {0xf9400124, 0xf9000524, 0xf9400529, 0xd4000001};
+    // add x6,x6,x9 / subs x9,x9,#1 / b.ne -8 / svc
+    u32 loop[] = {0x8b0900c6, 0xf1000529, 0x54ffffc1, 0xd4000001};
     File::Bytes bytes(pageSize * 2);
+    memcpy(bytes.data() + 288, loop, sizeof loop);
     memcpy(bytes.data() + 256, mixed, sizeof mixed);
     memcpy(bytes.data() + 224, stack, sizeof stack);
     memcpy(bytes.data() + 192, extend, sizeof extend);
@@ -195,6 +198,16 @@ static void chainedPages(const char *firmware) {
         p.runSlice();
         assert(p.cpu.icount == before + 32 * 6 + 1 && p.get<u64>(address) == 528);
         assert(p.cpu.pc == pc + pageSize + sizeof second);
+    }
+    // Warm the back edge, then exit from each iteration of the native block.
+    for (unsigned n : {40u, 1u, 2u, 3u}) {
+        auto before = p.cpu.icount;
+        p.cpu.pc = pc + 288;
+        p.cpu.x[6] = 0;
+        p.cpu.x[9] = n;
+        p.runSlice();
+        assert(p.cpu.icount == before + 3 * n + 1 && p.cpu.x[6] == n * (n + 1) / 2);
+        assert(p.cpu.x[9] == 0 && p.cpu.nzcv == 0x60000000);
     }
     // Warm opposite paths in two copies, then exercise each exit. Neither
     // path may see the later flags, register value or retirement count.

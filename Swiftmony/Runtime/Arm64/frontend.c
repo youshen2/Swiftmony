@@ -1723,14 +1723,17 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
         guest_n++;
         p += 4;
         if (r == FE_END) {
-            /* Follow short forward paths in this immutable page. Branches
-             * still retire, and the unselected edge keeps its own exit. */
+            /* Keep short paths and up to three iterations of a small loop
+             * in one block. Every exit still retires its own branch. */
             IROp *branch = &ir->ops[first], *jump = &ir->ops[ir->n - 1];
             if (jump->op != IRO_JMP || guest_n >= max_insns || guest_n >= 12 || guards == 2)
                 break;
             u64 target = jump->imm;
             int conditional = branch->op >= IRO_BCOND && branch->op <= IRO_TBNZ;
-            if (conditional) {
+            int repeat = conditional && branch->imm == pc;
+            if (repeat) {
+                target = pc;
+            } else if (conditional) {
                 if (branch->imm <= p) break;
                 unsigned slot = ((p - 4) & (GUEST_PAGE_SIZE - 1)) / 4;
                 if (!(history->fallthrough[slot / 64] & (1ULL << (slot % 64))))
@@ -1738,8 +1741,8 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
             } else if (branch != jump && branch->op != IRO_PCREL) {
                 break;  /* interpreter call with a possible PC change */
             }
-            if (target < p || (target ^ pc) >= GUEST_PAGE_SIZE ||
-                (targets && targets[(target & (GUEST_PAGE_SIZE - 1)) / 4]))
+            if (!repeat && (target < p || (target ^ pc) >= GUEST_PAGE_SIZE ||
+                            (targets && targets[(target & (GUEST_PAGE_SIZE - 1)) / 4])))
                 break;
             if (conditional) {
                 if (target != p) {
@@ -1760,7 +1763,7 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
         /* Stop while ops[] still holds a worst-case instruction AND the
          * IRO_JMP appended just below. */
         if (guest_n >= max_insns ||
-            (p & (GUEST_PAGE_SIZE - 1)) == 0 ||
+            (p ^ pc) >= GUEST_PAGE_SIZE ||
             ir->n + IR_MAX_OPS_PER_INSN + 1 > IR_MAX_OPS) {
             ir_put(ir, IRO_JMP, 0, 0, 0, 0, 0, p, 0);
             break;
