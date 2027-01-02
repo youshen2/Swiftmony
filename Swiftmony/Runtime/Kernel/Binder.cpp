@@ -355,9 +355,9 @@ u32 Binder::transact(Process &p, Thread &t, Transaction tx, bool reply, u64 extr
     tx.target = node ? node->address : 0;
     tx.cookie = node ? node->cookie : 0;
     Work work{reply ? Reply : sec ? TransactionSec : Incoming};
-    // Only a request identifies a rendering client. A reply can come from
-    // any background service the renderer queried during startup.
-    if (!reply && receiver->group->graphics)
+    // A process can open a graphics context without ever presenting a
+    // surface. Queries to those services should not boost the whole client.
+    if (!reply && receiver->group->submitsFrames)
         p.group->clientUntil = p.now() + 300000000;
     work.transaction = tx;
     work.sender = p.tid;

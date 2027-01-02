@@ -1,4 +1,5 @@
 #include "Guest.hpp"
+#include "../Drivers/GraphicsABI.hpp"
 #include <iostream>
 
 void filesystemTests(const char *firmware);
@@ -560,7 +561,11 @@ static void binderPriority(const char *firmware) {
     auto &client = b.peers.at(p.pid).threads[p.tid];
     auto &worker = b.peers.at(server.pid).threads[server.tid];
     worker.looper = true;
-    p.group->handlesInputOrDisplay = true;
+    // The caller owns graphics state but has never presented a surface.
+    // A callback must not mark the server as a rendering client.
+    gpu::Request request{gpu::Op::MakeCurrent};
+    p.put(Guest::buffer, &request, sizeof request);
+    assert(p.graphicsCall(gpu::Dispatch, Guest::buffer) == 0);
     p.nice = -10;
     server.nice = 5;
     g.kernel.interactionUntil = server.backgroundUntil = server.backgroundElapsed = 1000;

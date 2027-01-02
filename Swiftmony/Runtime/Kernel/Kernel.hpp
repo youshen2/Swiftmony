@@ -68,12 +68,12 @@ struct Group {
     std::map<int, GuestTimer> timers;
     std::map<int, int> timerSignals;
     std::shared_ptr<Graphics> graphics;
-    bool handlesInputOrDisplay = false;
+    bool handlesInputOrDisplay = false, submitsFrames = false;
     u64 clientUntil = 0;
     bool drivesUI() const { return graphics || handlesInputOrDisplay; }
     void resetUI() {
         graphics.reset();
-        handlesInputOrDisplay = false;
+        handlesInputOrDisplay = submitsFrames = false;
         clientUntil = 0;
     }
 };

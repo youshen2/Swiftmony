@@ -365,6 +365,7 @@ bool Context::swap(Process &p, u64 surface, Image image) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, old);
     copyPixels(dest, image, w, h, buffer.data());
 #endif
+    p.group->submitsFrames = true;
     ++images->frame;
     dirtyImages = !images->textures.empty();
     return true;
