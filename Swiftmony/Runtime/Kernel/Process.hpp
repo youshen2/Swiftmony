@@ -166,7 +166,10 @@ struct Process : Machine {
         return std::min({rank, inheritedNice, binderPriority.nice});
     }
     bool rendering() const {
-        return group->drivesUI() || now() < std::max(topAppUntil, group->clientUntil);
+        // A top-app client that has used RenderService can be idle between
+        // gestures. Its next frame starts before the next Binder transaction.
+        return group->drivesUI() || (topAppUntil && group->clientUntil) ||
+               now() < std::max(topAppUntil, group->clientUntil);
     }
     // A process can keep a graphics context while its worker pool spins.
     // Preserve the main thread, context owners and input/display services.

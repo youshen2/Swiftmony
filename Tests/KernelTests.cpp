@@ -1064,6 +1064,8 @@ static void controlGroups(const char *firmware) {
     p.group->clientUntil = p.now() + 1;
     assert(p.rendering() && thread.rendering());
     ++g.kernel.elapsed;
+    // A top-app renderer must respond to the first touch after an idle pause.
+    assert(p.rendering() && thread.rendering());
     assert(p.writeControl(root + "/cgroup.procs", "0") == 1);
     assert(thread.groupPath(root) == root && p.groupPath(root) == root);
     assert(!thread.rendering() && !p.rendering());
