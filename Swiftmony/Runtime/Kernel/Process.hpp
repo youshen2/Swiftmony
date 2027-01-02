@@ -95,6 +95,7 @@ struct Process : Machine {
     u64 token() const { return threadToken ? threadToken : group->token; }
     std::vector<int> groups;
     std::map<std::string, std::string> membership;
+    bool topApp = false;
     std::string groupPath(const std::string &root) const;
     std::string groupList() const;
     std::string readControl(const std::string &path);
@@ -161,7 +162,7 @@ struct Process : Machine {
         int rank = priority ? -20 - priority : policy == 5 ? 19 : nice;
         return std::min({rank, inheritedNice, binderPriority.nice});
     }
-    bool rendering() const { return group->drivesUI() || now() < group->clientUntil; }
+    bool rendering() const { return topApp || group->drivesUI() || now() < group->clientUntil; }
     // A process can keep a graphics context while its worker pool spins.
     // Preserve the main thread, context owners and input/display services.
     bool graphicsWorker() const {

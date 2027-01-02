@@ -141,6 +141,16 @@ s64 Process::writeControl(const std::string &path, std::string input) {
             return -13;
         auto assign = [&](Process &task) {
             task.membership[g.root] = directory;
+            if (g.controller == "cpuset") {
+                bool top = directory == g.root + "/top-app";
+                // A cold app can spend several guest seconds preparing its
+                // first frame. Use the full host window for this gesture.
+                // The next input resets both deadlines.
+                if (top && !task.topApp && task.pid == task.tid && kernel->interactionUntil &&
+                    !task.group->drivesUI())
+                    kernel->interactionElapsed = UINT64_MAX;
+                task.topApp = top;
+            }
             if (g.controller == "freezer")
                 task.frozen = g.settings["freezer.state"] == "FROZEN";
         };

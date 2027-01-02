@@ -843,8 +843,17 @@ static void controlGroups(const char *firmware) {
     p.scratch->addGroup(top, root, "cpuset");
     assert(thread.writeControl(top + "/tasks", "0") == 1);
     assert(thread.groupPath(root) == top && p.groupPath(root) == root);
+    assert(thread.rendering() && !p.rendering());
+    // Only a new foreground leader may extend an ongoing input window.
+    g.kernel.interactionUntil = 1'000'000'000;
+    assert(!g.kernel.interacting(1'100'000'000));
+    assert(p.writeControl(top + "/cgroup.procs", "0") == 1);
+    g.kernel.elapsed += 3'000'000'000;
+    assert(p.rendering() && g.kernel.interacting(4'000'000'000));
+    assert(!g.kernel.interacting(5'000'000'000));
     assert(p.writeControl(root + "/cgroup.procs", "0") == 1);
     assert(thread.groupPath(root) == root && p.groupPath(root) == root);
+    assert(!thread.rendering() && !p.rendering());
 }
 
 static void threadQoS(const char *firmware) {
