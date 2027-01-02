@@ -92,6 +92,7 @@ void Scratch::emitUevent(const std::string &path, const std::string &action, End
         if ((!destination || destination == s.get()) && (s->subscriptions & 1) && s->queued < maxPacket) {
             s->queued += message.data.size();
             s->messages.push_back(message);
+            s->activity->readable();
         }
     }
 }

@@ -556,6 +556,29 @@ static void socketEdges(const char *firmware) {
     assert(p.cpu.x[0] == 1 && (p.get<u32>(addr + 32) & 16));
 }
 
+static void ueventEdges(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto &other = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x500 | 17));
+    constexpr auto addr = Guest::buffer;
+    auto fd = Guest::call(p, 198, 16, 2, 15); // NETLINK_KOBJECT_UEVENT
+    auto set = Guest::call(p, 20), counter = Guest::call(p, 19);
+    u64 mask[] = {0x80000001, 42};
+    p.put(addr, mask, sizeof mask);
+    assert(Guest::call(p, 21, set, 1, fd, addr) == 0);
+    Guest::call(p, 22, set, addr + 32, 1, -1);
+    assert(Guest::call(other, 64, counter, addr, 8) == 8 && p.waitRevision == p.waitToken());
+    u32 subscription[] = {16, 0, 1};
+    p.put(addr, subscription, sizeof subscription);
+    assert(Guest::call(other, 200, fd, addr, sizeof subscription) == 0 && p.waitRevision != p.waitToken());
+    p.dispatch();
+    assert(p.cpu.x[0] == 1 && p.get<u64>(addr + 40) == 42);
+    assert(Guest::call(p, 22, set, addr, 1, 0) == 0);
+    sm_device_keyboard(&g.device, true);
+    g.kernel.deliverInput();
+    assert(Guest::call(p, 22, set, addr, 1, 0) == 1);
+}
+
 static void counterEdges(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -871,6 +894,7 @@ int main(int argc, char **argv) {
     watchdog(argv[1]);
     eventWaits(argv[1]);
     socketEdges(argv[1]);
+    ueventEdges(argv[1]);
     counterEdges(argv[1]);
     binderWaits(argv[1]);
     binderPriority(argv[1]);

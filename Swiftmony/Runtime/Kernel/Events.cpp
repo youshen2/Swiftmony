@@ -24,7 +24,7 @@ struct Interval {
 };
 
 std::shared_ptr<EventSource> pollSource(const Descriptor &file) {
-    if (file.socket && !file.socket->internet && file.socket->netlink < 0)
+    if (file.socket && !file.socket->internet)
         return file.socket->activity;
     if (file.events && (file.file.path == "eventfd" || file.file.path == "timerfd"))
         return file.events;

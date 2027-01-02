@@ -74,6 +74,7 @@ void Ethernet::notify(uint32_t group, uint16_t type, const Bytes &body) {
             packet.source.assign(reinterpret_cast<const char *>(&group), 4);
             socket->queued += packet.data.size();
             socket->messages.push_back(std::move(packet));
+            socket->activity->readable();
         }
         return false;
     });
@@ -111,6 +112,7 @@ int Endpoint::route(const Bytes &query, Ethernet *ethernet) {
         packet.data.insert(packet.data.end(), body.begin(), body.end());
         queued += packet.data.size();
         messages.push_back(std::move(packet));
+        activity->readable();
     };
     auto status = [&](int code) {
         Bytes body;
