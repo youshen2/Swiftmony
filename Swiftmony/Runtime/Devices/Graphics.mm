@@ -378,16 +378,13 @@ bool upload(const ImportedImage &buffer, bool initial) {
     if (!source.attach(image, pixels, buffer.storage->length) || u64(image.width) * image.height > limit / 4)
         return false;
     PixelState unpacking(false);
-    std::vector<panel::Color> converted;
+    std::unique_ptr<panel::Color[]> converted;
     if (image.format == 12 && !(image.stride % 4)) {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, image.stride / 4);
     } else {
-        converted.resize(size_t(image.width) * image.height);
-        for (int y = 0; y < image.height; ++y) {
-            for (int x = 0; x < image.width; ++x)
-                converted[y * image.width + x] = source.at(x, y);
-        }
-        pixels = reinterpret_cast<u8 *>(converted.data());
+        converted = std::make_unique_for_overwrite<panel::Color[]>(size_t(image.width) * image.height);
+        source.copyRGBA(converted.get());
+        pixels = reinterpret_cast<u8 *>(converted.get());
     }
     if (initial)
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width, image.height, 0, GL_RGBA, GL_UNSIGNED_BYTE,

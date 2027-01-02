@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace panel {
 // Color buffers shared by the guest allocator, the compositor and EGL.
@@ -81,6 +84,27 @@ struct Pixels {
         if (image.height >= 720 || image.width >= 1280)
             return {channel(459 * v), channel(-55 * u - 136 * v), channel(541 * u), 255};
         return {channel(409 * v), channel(-100 * u - 208 * v), channel(516 * u), 255};
+    }
+
+    void copyRGBA(Color *out) const {
+        for (int y = 0; y < image.height; ++y, out += image.width) {
+            int x = 0;
+#if defined(__aarch64__)
+            if (pixelBytes == 4 && image.format != 34) {
+                auto row = data + size_t(y) * image.stride;
+                for (; x + 16 <= image.width; x += 16) {
+                    auto rgba = vld4q_u8(row + x * 4);
+                    if (image.format == 19 || image.format == 20)
+                        std::swap(rgba.val[0], rgba.val[2]);
+                    if (image.format == 11 || image.format == 19)
+                        rgba.val[3] = vdupq_n_u8(255);
+                    vst4q_u8(reinterpret_cast<uint8_t *>(out + x), rgba);
+                }
+            }
+#endif
+            for (; x < image.width; ++x)
+                out[x] = at(x, y);
+        }
     }
 };
 

@@ -1,6 +1,22 @@
 #include "Guest.hpp"
+#include "Devices/PixelFormat.hpp"
 
 void displayTests(const char *firmware) {
+    // A padded, unaligned second row and a partial vector at each row end.
+    u8 bytes[79 * 2];
+    for (size_t i = 0; i < sizeof(bytes); ++i)
+        bytes[i] = i;
+    for (int format : {11, 19, 20}) {
+        panel::Pixels source;
+        assert(source.attach({0, 19, 79, 2, sizeof(bytes), format}, bytes, sizeof(bytes)));
+        panel::Color converted[38];
+        source.copyRGBA(converted);
+        for (int i = 0; i < 38; ++i) {
+            auto expected = source.at(i % 19, i / 19);
+            assert(!memcmp(&converted[i], &expected, sizeof(expected)));
+        }
+    }
+
     Guest g(firmware);
     auto &screen = g.device;
     auto &state = screen.state;
