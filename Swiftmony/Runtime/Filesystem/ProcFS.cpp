@@ -71,9 +71,10 @@ File Process::procFile(const std::string &path, bool follow) {
                     " ohos.boot.mode=normal ohos.boot.hardware=swiftmony "
                     "ohos.boot.reboot_reason=AP_S_COLDBOOT console=tty0\n");
     if (path == "/proc/dsmm/dsl") {
-        // init reads board defaults before the product's physical GPU and
-        // HDR panel configuration. The virtual panel uses 8-bit SDR and EGL.
+        // init reads board defaults before the product configuration.
+        // The virtual board has an SDR panel with EGL and no radio controllers.
         return text("const.product.model=" + model + "\nohos.boot.sn=" + serial +
+                    "\nconst.nearlink.enable=false\npersist.bluetooth.switch_enable=0"
                     "\npersist.sys.graphic.GpuApitype=0\npersist.rosen.disableddgr.enabled=1\n"
                     "const.graphics.rgba_1010108_supported=false\nconst.display.hdr_picture_support=false\n"
                     "persist.sys.graphic.hdrimage.enabled=0\npersist.sys.graphic.hdrvideo.enabled=0\n");
