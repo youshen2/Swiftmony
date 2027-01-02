@@ -39,7 +39,9 @@ template <typename R = U64, class... T> R send(Op op, T... values) {
     gpu::Request message{op, 0, {pack(values)...}, 0};
     if (device < 0)
         device = open("/dev/swiftmony/gpu", 0x80002);
-    if (device >= 0 && ioctl(device, gpu::Dispatch, &message) < 0)
+    // The ARM64 ioctl syscall takes the request pointer directly. Avoid
+    // building the libc varargs save area on every GLES command.
+    if (device >= 0 && syscall(29, device, gpu::Dispatch, &message) < 0)
         message.result = 0;
     return (R)message.result;
 }

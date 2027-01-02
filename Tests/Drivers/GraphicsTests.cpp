@@ -4,21 +4,23 @@
 // Run the freestanding guest driver against a small native window. Isolate
 // its device calls from the host and exercise the real EGL entry points.
 #define open eglTestOpen
-#define ioctl eglTestCall
+#define syscall eglTestCall
 #include "../../Drivers/Graphics.cpp"
 #undef open
-#undef ioctl
+#undef syscall
 
 static Buffer buffer{};
 static int width = 16, height = 32;
 static bool failed;
 int eglTestOpen(const char *, int, ...) { return 8; }
-int eglTestCall(int, unsigned long cmd, ...) {
+long eglTestCall(long number, ...) {
     va_list args;
-    va_start(args, cmd);
+    va_start(args, number);
+    auto fd = va_arg(args, int);
+    auto cmd = va_arg(args, unsigned);
     auto *q = va_arg(args, gpu::Request *);
     va_end(args);
-    assert(cmd == gpu::Dispatch);
+    assert(number == 29 && fd == 8 && cmd == gpu::Dispatch);
     q->result = 1;
     return 0;
 }
