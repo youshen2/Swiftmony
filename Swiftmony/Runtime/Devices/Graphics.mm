@@ -188,12 +188,36 @@ struct Context {
         glBindVertexArray(defaultVAO);
         return true;
     }
-    bool activate() {
-        return native && (native == CGLGetCurrentContext() || CGLSetCurrentContext(native) == kCGLNoError);
-    }
+    auto activeContext() { return CGLGetCurrentContext(); }
+    bool makeCurrent(CGLContextObj context) { return CGLSetCurrentContext(context) == kCGLNoError; }
 #elif defined(SWIFTMONY_ANGLE)
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLContext native = EGL_NO_CONTEXT;
+    bool create(Context *shared) {
+        static MetalDisplay gpu;
+        if (!gpu.config)
+            return false;
+        display = gpu.handle;
+        constexpr EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+        native = eglCreateContext(display, gpu.config, shared ? shared->native : EGL_NO_CONTEXT, attrs);
+        return activate();
+    }
+    auto activeContext() { return eglGetCurrentContext(); }
+    bool makeCurrent(EGLContext context) {
+        return eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+    }
+#else
+    EAGLContext *native = nil;
+    bool create(Context *shared) {
+        native = shared ? [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3
+                                                sharegroup:shared->native.sharegroup]
+                        : [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+        return activate();
+    }
+    auto activeContext() { return [EAGLContext currentContext]; }
+    bool makeCurrent(EAGLContext *context) { return [EAGLContext setCurrentContext:context]; }
+#endif
+    bool activate() { return native && (activeContext() == native || makeCurrent(native)); }
     GLuint pack = 0;
     size_t packSize = 0;
     GLsync fence = nullptr;
@@ -206,31 +230,6 @@ struct Context {
             glDeleteSync(std::exchange(fence, nullptr));
     }
     bool readPack(u8 *dest, Image image, int w, int h);
-    bool create(Context *shared) {
-        static MetalDisplay gpu;
-        if (!gpu.config)
-            return false;
-        display = gpu.handle;
-        constexpr EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
-        native = eglCreateContext(display, gpu.config, shared ? shared->native : EGL_NO_CONTEXT, attrs);
-        return activate();
-    }
-    bool activate() {
-        return native && (eglGetCurrentContext() == native ||
-                          eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, native));
-    }
-#else
-    EAGLContext *native = nil;
-    bool create(Context *shared) {
-        native = shared ? [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3
-                                                sharegroup:shared->native.sharegroup]
-                        : [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
-        return activate();
-    }
-    bool activate() {
-        return native && ([EAGLContext currentContext] == native || [EAGLContext setCurrentContext:native]);
-    }
-#endif
     std::map<u64, Surface> surfaces;
     std::shared_ptr<ImageGroup> images;
     struct TextureUnit {
@@ -244,9 +243,7 @@ struct Context {
     std::map<GLuint, GLsync> syncs;
     GLenum error = 0;
     ~Context() {
-#if defined(SWIFTMONY_ANGLE)
         finishFrame();
-#endif
         if (!activate()) {
 #if defined(SWIFTMONY_ANGLE)
             if (native)
@@ -258,12 +255,12 @@ struct Context {
             s.release();
         for (auto &[_, sync] : syncs)
             glDeleteSync(sync);
+        if (pack)
+            glDeleteBuffers(1, &pack);
 #if TARGET_OS_OSX
         CGLSetCurrentContext(nullptr);
         CGLReleaseContext(native);
 #elif defined(SWIFTMONY_ANGLE)
-        if (pack)
-            glDeleteBuffers(1, &pack);
         eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroyContext(display, native);
 #else
@@ -355,9 +352,8 @@ void copyPixels(u8 *dest, Image image, int w, int h, const panel::Color *pixels)
     }
 }
 
-#if defined(SWIFTMONY_ANGLE)
 bool Context::readPack(u8 *dest, Image image, int w, int h) {
-    auto previous = eglGetCurrentContext();
+    auto previous = activeContext();
     if (!activate())
         return false;
     auto binding = GLuint(integer(GL_PIXEL_PACK_BUFFER_BINDING));
@@ -373,11 +369,10 @@ bool Context::readPack(u8 *dest, Image image, int w, int h) {
     }
     if (binding != pack)
         glBindBuffer(GL_PIXEL_PACK_BUFFER, binding);
-    if (previous != native && !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, previous))
+    if (previous != native && !makeCurrent(previous))
         return false;
     return success;
 }
-#endif
 
 bool Context::swap(Process &p, u64 surface, Image image) {
     auto target = p.table->get(image.fd);
@@ -396,7 +391,6 @@ bool Context::swap(Process &p, u64 surface, Image image) {
     GLint old = integer(GL_READ_FRAMEBUFFER_BINDING);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo);
     PixelState packing(true);
-#if defined(SWIFTMONY_ANGLE)
     finishFrame();
     if (!pack)
         glGenBuffers(1, &pack);
@@ -408,7 +402,7 @@ bool Context::swap(Process &p, u64 surface, Image image) {
     }
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, old);
-    // Let the guest queue its buffer while Metal finishes rendering. Mapped
+    // Let the guest queue its buffer while the GPU finishes rendering. Mapped
     // aliases may already hold a direct pointer, so always copy those now.
     if (target->file.path == "memfd:display" && storage.mappings.empty()) {
         fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -420,17 +414,11 @@ bool Context::swap(Process &p, u64 surface, Image image) {
                 reject();
         }, [this] {
             // A context change or failed fence falls back to the blocking map.
-            return !fence || eglGetCurrentContext() != native ||
+            return !fence || activeContext() != native ||
                    glClientWaitSync(fence, 0, 0) != GL_TIMEOUT_EXPIRED;
         });
     } else if (!readPack(dest, image, w, h))
         return false;
-#else
-    std::vector<panel::Color> buffer(size_t(w) * h);
-    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buffer.data());
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, old);
-    copyPixels(dest, image, w, h, buffer.data());
-#endif
     p.group->submitsFrames = true;
     ++images->frame;
     dirtyImages = !images->textures.empty();
