@@ -274,7 +274,13 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
         unsigned opc = (insn >> 11) & 0x1f;
         unsigned size3 = (insn >> 22) & 3;
         if (opc == 0x03) vclass = VC_BITW;
-        else if (opc == 0x10) vclass = VC_ADDSUB;
+        else if (opc == 0x10 ||                       /* ADD, SUB */
+                 ((opc == 8 || opc == 10) && (Q || size3 != 3)) ||  /* S/U[R]SHL */
+                 ((opc == 0 || opc == 2 || opc == 4 || opc == 14) && size3 != 3))
+            vclass = VC_INT3;                    /* S/U[R]HADD, HSUB, ABD */
+        else if (((opc == 1 || opc == 5) && (Q || size3 != 3)) ||  /* S/UQADD, S/UQSUB */
+                 (opc == 0x16 && (size3 == 1 || size3 == 2)))       /* SQ[R]DMULH */
+            vclass = VC_SAT3;
         else if (opc == 0x11 || opc == 0x06 || opc == 0x07)
             vclass = VC_CM3;                     /* +CMTST (U=0 0x11) */
         else if ((opc == 0x0c || opc == 0x0d) && size3 != 3)

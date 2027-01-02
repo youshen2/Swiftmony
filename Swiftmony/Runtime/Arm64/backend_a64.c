@@ -954,7 +954,7 @@ int be_vop_ok(unsigned vclass, u32 insn) {
     /* Only the A64 data-processing SIMD/FP encoding spaces. */
     if ((insn & 0x0E000000u) != 0x0E000000u) return 0;
     switch (vclass) {
-        case VC_BITW: case VC_ADDSUB: case VC_CM3: case VC_SHIFTI:
+        case VC_BITW: case VC_INT3: case VC_SAT3: case VC_CM3: case VC_SHIFTI:
         case VC_MINMAX: case VC_MUL3: case VC_PAIRI: case VC_2MISC:
         case VC_ACROSS: case VC_PERM: case VC_DIFF: case VC_SATN:
         case VC_VF3S: case VC_VFCM: case VC_LANECVT:
@@ -1693,7 +1693,7 @@ static void emit_vop(BE *be, const IROp *o) {
              * Vd preloaded into the result reg v2 for the read-modify
              * forms (BSL/BIT/BIF, INS). GPR-linked forms use x16. */
             unsigned opc3 = (insn >> 11) & 0x1f;
-            int has_rm = (vclass == VC_BITW || vclass == VC_ADDSUB ||
+            int has_rm = (vclass == VC_BITW || vclass == VC_INT3 || vclass == VC_SAT3 ||
                           vclass == VC_CM3 || vclass == VC_MINMAX ||
                           vclass == VC_MUL3 || vclass == VC_PAIRI ||
                           vclass == VC_VFCM || vclass == VC_VHCM ||
@@ -1774,8 +1774,8 @@ static void emit_vop(BE *be, const IROp *o) {
                 be->fl = FL_MEM;
                 break;
             }
-            if (vclass == VC_SATN) {
-                /* Accumulate only this narrowing's QC bit in the guest. */
+            if (vclass == VC_SATN || vclass == VC_SAT3) {
+                /* Accumulate only this instruction's QC bit in the guest. */
                 ei(e, 0xd53b4431u);              /* mrs x17, fpsr */
                 ei(e, 0xd51b443fu);              /* msr fpsr, xzr */
                 ei(e, w);

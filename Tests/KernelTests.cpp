@@ -180,7 +180,8 @@ static void vectorScan(const char *firmware) {
     // Mix two- and three-register SHA-256 and AES forms, including Vd == Vn.
     u32 code[] = {0x4e010c20, 0x4e040c90, 0x6e208c25, 0x4e209844, 0x6ee71ca3, 0x4e301c71,
                   0x4e32be31, 0x4e083e25, 0x4ddfcdc4, 0x0d40c5c6, 0x5e114020, 0x5e115041,
-                  0x5e282887, 0x5e0660a7, 0x4e2848e4, 0x4e286884, 0x4e285880, 0x4e287802};
+                  0x5e282887, 0x5e0660a7, 0x4e2848e4, 0x4e286884, 0x4e285880, 0x4e287802,
+                  0x6e75b6b9, 0x2ea4473b, 0x6e25743a, 0x6e6304e9, 0x6e7a2c2a};
     pd_fill(&e, code[8]);
     assert(e.op == PD_LD1R);
     u64 data[] = {0x23456789abcdef01, 0x3412};
@@ -201,17 +202,21 @@ static void vectorScan(const char *firmware) {
     p.cpu.v[2].d[1] = 0x0100000000000020;
     p.cpu.v[7].d[0] = 0xff00ff00ff00ff00;
     p.cpu.v[18].d[1] = 0x0204050801020408;
+    // SQRDMULH of two minimum signed halfwords saturates and sets FPSR.QC.
+    p.cpu.v[21].h[0] = 0x8000;
     CPU expected = p.cpu;
     // The second visit can enter a native block. Check both against the
     // single-instruction decoder with the previous results as inputs.
     for (int i = 0; i < 2; ++i) {
         p.cpu.pc = pc;
+        p.cpu.fpsr = 8;
         expected.x[14] = p.cpu.x[14] = Guest::buffer;
         for (auto word : code)
             exec_a64(&expected, word);
         p.runSlice(true);
         assert(!p.exception && p.cpu.x[5] == expected.x[5] && p.cpu.x[14] == expected.x[14]);
         assert(!memcmp(p.cpu.v, expected.v, sizeof expected.v));
+        assert(p.cpu.fpsr == (8 | (1u << 27)));
     }
 }
 

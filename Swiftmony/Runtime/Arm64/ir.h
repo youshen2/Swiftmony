@@ -166,7 +166,8 @@ enum {
  * declined stays an exec_fpsimd helper call. */
 enum {
     VC_BITW,                /* 3-same opc 0x03: AND/BIC/ORR/EOR/BSL/BIT/BIF */
-    VC_ADDSUB,              /* 3-same opc 0x10: ADD/SUB, all sizes */
+    VC_INT3,                /* 3-same ADD/SUB, halving, absolute difference and variable shifts */
+    VC_SAT3,                /* SQ/UQADD, SQ/UQSUB and SQ[R]DMULH update FPSR.QC */
     VC_CM3,                 /* 3-same compares: CMEQ(U1 0x11) CMTST(U0 0x11)
                              * CMGT/CMHI(0x06) CMGE/CMHS(0x07) */
     VC_SHIFTI,              /* SHL, S/U[R]SHR, S/U[R]SRA, [R]SHRN, S/USHLL */
