@@ -188,13 +188,15 @@ static void chainedPages(const char *firmware) {
     // ldp w4,w5,[x9] / ldpsw x6,x7,[x9] / ldrsh x3,[x9,#2] / ldrsb w9,[x9] / ldrsw x10,[x10] / svc
     u32 extend[] = {0x29401524, 0x69401d26, 0x79800523, 0x39c00129, 0xb980014a, 0xd4000001};
     // ldp x4,x5,[sp] / add x6,x4,x5 / str x6,[sp,#16] / add x5,x6,#1
-    // ldr x4,[sp,#8] / add sp,sp,#16 / ldr x7,[sp] / svc
-    u32 stack[] = {0xa94017e4, 0x8b050086, 0xf9000be6, 0x910004c5, 0xf94007e4, 0x910043ff, 0xf94003e7, 0xd4000001};
+    // ldr x4,[sp,#8] / add sp,sp,#16 / b readStack
+    u32 stack[] = {0xa94017e4, 0x8b050086, 0xf9000be6, 0x910004c5, 0xf94007e4, 0x910043ff, 0x14000012};
+    u32 readStack[] = {0xf94003e7, 0xd4000001}; // ldr x7,[sp] / svc
     // ldr x4,[x9] / str x4,[x9,#8] / ldr x9,[x9,#8] / svc
     u32 mixed[] = {0xf9400124, 0xf9000524, 0xf9400529, 0xd4000001};
     // add x6,x6,x9 / subs x9,x9,#1 / b.ne -8 / svc
     u32 loop[] = {0x8b0900c6, 0xf1000529, 0x54ffffc1, 0xd4000001};
     File::Bytes bytes(pageSize * 2);
+    memcpy(bytes.data() + 320, readStack, sizeof readStack);
     memcpy(bytes.data() + 288, loop, sizeof loop);
     memcpy(bytes.data() + 256, mixed, sizeof mixed);
     memcpy(bytes.data() + 224, stack, sizeof stack);
@@ -258,7 +260,7 @@ static void chainedPages(const char *firmware) {
     }
     u64 words[] = {123, 456};
     // The same stack accesses fit one writable page, then span two pages.
-    // The final load uses the updated SP in both cases.
+    // The next block must see the updated SP in both cases.
     for (int i = 0; i < 9; ++i) {
         u64 base = Guest::buffer + (i == 8 ? pageSize - 16 : 0);
         p.put(base, words, sizeof words);

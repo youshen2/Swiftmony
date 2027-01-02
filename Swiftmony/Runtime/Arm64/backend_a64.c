@@ -4,7 +4,9 @@
  * interpreter exits for indirect jumps, Apple ARM64 feature selection. */
 /* AArch64 code generator (same-ISA host). Conventions in generated code:
  *   x27 = JitEnv*, x28 = CPU*        (callee-saved, survive helper calls)
- *   x5-x8                            code base, targets, ITLB, DTLB (caller-saved)
+ *   x4                               code base, memory descriptor on helper calls
+ *   x5                               guest SP across chained blocks
+ *   x6-x8                            targets, ITLB, DTLB (caller-saved)
  *   x16/x17                          emitter scratch (IP0/IP1)
  *   x24 = guest page base            survives calls and same-page branches
  *   x25 = limit, x26 = icount        scheduler state for the current chain
@@ -26,7 +28,7 @@
 #include <string.h>
 enum { FL_MEM, FL_HOST };
 
-enum { REG_CODE = 5, REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8,
+enum { REG_CODE = 4, REG_SP = 5, REG_TARGETS = 6, REG_ITLB = 7, REG_DTLB = 8,
        REG_PAGE = 24, REG_LIMIT = 25, REG_COUNT = 26 };
 enum { RESIDENT = 4 };
 static const u8 pool[] = { 23, 9, 10, 11, 12, 13, 14, 15 };
@@ -280,13 +282,13 @@ static void vra_inval_all(BE *be);
 static void sync_all(BE *be) {
     /* At instruction boundaries only architectural registers are live.
      * Mid-instruction exits still spill temporaries in slow_store_dirty. */
-    for (int v = RESIDENT; v <= VREG_SP; v++)
+    for (int v = RESIDENT; v < VREG_SP; v++)
         if (be->v2h[v] >= 0 && be->dirty[v]) { v_store(be, v); be->dirty[v] = 0; }
     vra_sync_all(be);
 }
 static void invalidate_all(BE *be) {
     for (int v = RESIDENT; v < VREG_N; v++)
-        if (be->v2h[v] >= 0) ra_unmap(be, v);
+        if (v != VREG_SP && be->v2h[v] >= 0) ra_unmap(be, v);
     vra_inval_all(be);
 }
 
@@ -294,7 +296,7 @@ static void invalidate_all(BE *be) {
  * path stores every dirty mapped vreg before its call (dirty bits kept: the
  * fast path never ran those stores) and reloads the caller-saved-mapped ones
  * after, so both paths converge on the same allocator state. The
- * thunk handles x0-x3 of the guest for every helper. */
+ * thunk handles the guest SP and x0-x3 for every helper. */
 static int is_caller_saved(int h) { return h >= 9 && h <= 15; }
 
 /* V-register cache counterparts (defined after the q-load/store encoders). */
@@ -307,7 +309,7 @@ static int vra_map(BE *be, unsigned vn);
 
 static void slow_store_dirty(BE *be) {
     for (int v = RESIDENT; v < VREG_N; v++)
-        if (be->v2h[v] >= 0 && be->dirty[v]) v_store(be, v);
+        if (v != VREG_SP && be->v2h[v] >= 0 && be->dirty[v]) v_store(be, v);
     vra_slow_store_dirty(be);
 }
 static void slow_reload_clobbered(BE *be) {
@@ -383,15 +385,17 @@ static void set_flags_state(BE *be, const IRBlock *ir, int i) {
 
 /* ---- exits ---- */
 
-/* Keep the argument registers live across both direct and indirect
+/* Keep SP and the argument registers live across both direct and indirect
  * branches. Helpers may observe or change any of them, even on faults. */
 static void load_args(Emit *e) {
     ei(e, enc_ldstp64(1, 0, 19, 20, 28, OFF_X(0)));
     ei(e, enc_ldstp64(1, 0, 21, 22, 28, OFF_X(2)));
+    ei(e, enc_ldr(3, REG_SP, 28, OFF_SP));
 }
 static void store_args(Emit *e) {
     ei(e, enc_ldstp64(0, 0, 19, 20, 28, OFF_X(0)));
     ei(e, enc_ldstp64(0, 0, 21, 22, 28, OFF_X(2)));
+    ei(e, enc_str(3, REG_SP, 28, OFF_SP));
 }
 
 /* The guest page tables stay fixed for the duration of a chain. Reload
@@ -588,7 +592,7 @@ static void alu3(BE *be, int w, u32 base, int d, int a, int b_) {
 
 /* Load a vreg's memory home into host reg h (scratch use around mem ops). */
 static void ld_home(BE *be, int h, int v) {
-    if (v < RESIDENT) { ei(be->e, enc_mov(1, h, be->v2h[v])); return; }
+    if (v < RESIDENT || v == VREG_SP) { ei(be->e, enc_mov(1, h, be->v2h[v])); return; }
     if (v == VREG_ZERO) { ei(be->e, enc_movz(1, (unsigned)h, 0, 0)); return; }
     s32 off = v_home(v);
     if (off >= 0) ei(be->e, enc_ldr(3, (unsigned)h, 28, (unsigned)off));
@@ -1987,6 +1991,7 @@ int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBl
     be.b = b;
     for (int v = 0; v < RESIDENT; v++) be.v2h[v] = (s8)(19 + v);
     for (int v = RESIDENT; v < VREG_N; v++) be.v2h[v] = -1;
+    be.v2h[VREG_SP] = REG_SP;
     for (int h = 0; h < HREG_N; h++) be.h2v[h] = VREG_N;
     for (int v = 0; v < 32; v++) be.vv2h[v] = -1;
     for (int h = 0; h < 32; h++) be.vh2v[h] = 32;
@@ -1998,8 +2003,7 @@ int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBl
     u8 *stack_miss = NULL;
     unsigned span = b->split_stack ? 0 : stack_span(&be, ir);
     if (span) {
-        ei(e, enc_ldr(3, 3, 28, OFF_SP));
-        unsigned va = data_address(e, 3, be.stack_lo);
+        unsigned va = data_address(e, REG_SP, be.stack_lo);
         stack_miss = probe_data(e, 2, va, span);
         ei(e, enc_addr(23, 2, va));
     }
