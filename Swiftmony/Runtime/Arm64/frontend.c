@@ -1678,8 +1678,9 @@ int jit_mem_run_len(const IRBlock *ir, int i) {
     int k = 1;
     for (; i + k < ir->n && k < 8; k++) {
         const IROp *p = &ir->ops[i + k];
-        if (p->op != o->op || p->a != o->a) break;
-        if (o->op == IRO_LD && ir->ops[i + k - 1].dst == o->a)
+        if ((p->op != IRO_LD && p->op != IRO_ST) || p->a != o->a) break;
+        const IROp *prev = p - 1;
+        if (prev->op == IRO_LD && prev->dst == o->a)
             break;                    /* a prior load clobbered the base */
         s64 plo = (s64)p->imm, phi = plo + (s64)(1u << p->cc);
         s64 nlo = plo < lo ? plo : lo, nhi = phi > hi ? phi : hi;

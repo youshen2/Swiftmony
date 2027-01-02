@@ -3,7 +3,8 @@
 #define A64_DTLB_ENTRIES 4096
 #define A64_ITLB_ENTRIES 4096
 /* Each pair holds a complemented page number and the host address bias.
- * A zero tag always misses, even for a guest access to page zero. */
+ * A write tag admits both reads and writes, including mixed runs. Write-only
+ * mappings use the checked helpers. A zero tag always misses. */
 typedef struct FastPage { u64 read_tag, read_bias, write_tag, write_bias; } FastPage;
 typedef struct FastSet { FastPage first, second; } FastSet;
 typedef enum { ACC_READ, ACC_WRITE, ACC_EXEC } AccType;

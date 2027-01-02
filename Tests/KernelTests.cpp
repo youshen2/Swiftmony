@@ -167,9 +167,13 @@ static void chainedPages(const char *firmware) {
     u32 guards[] = {0xb1000123, 0x54000080, 0x91000863, 0x36080049, 0xf1000463, 0xd4000001};
     // ldp w4,w5,[x9] / ldpsw x6,x7,[x9] / ldrsh x3,[x9,#2] / ldrsb w9,[x9] / ldrsw x10,[x10] / svc
     u32 extend[] = {0x29401524, 0x69401d26, 0x79800523, 0x39c00129, 0xb980014a, 0xd4000001};
-    // ldp x4,x5,[sp] / add x6,x4,x5 / str x6,[sp,#16] / ldr x4,[sp,#8] / add sp,sp,#16 / ldr x7,[sp] / svc
-    u32 stack[] = {0xa94017e4, 0x8b050086, 0xf9000be6, 0xf94007e4, 0x910043ff, 0xf94003e7, 0xd4000001};
+    // ldp x4,x5,[sp] / add x6,x4,x5 / str x6,[sp,#16] / add x5,x6,#1
+    // ldr x4,[sp,#8] / add sp,sp,#16 / ldr x7,[sp] / svc
+    u32 stack[] = {0xa94017e4, 0x8b050086, 0xf9000be6, 0x910004c5, 0xf94007e4, 0x910043ff, 0xf94003e7, 0xd4000001};
+    // ldr x4,[x9] / str x4,[x9,#8] / ldr x9,[x9,#8] / svc
+    u32 mixed[] = {0xf9400124, 0xf9000524, 0xf9400529, 0xd4000001};
     File::Bytes bytes(pageSize * 2);
+    memcpy(bytes.data() + 256, mixed, sizeof mixed);
     memcpy(bytes.data() + 224, stack, sizeof stack);
     memcpy(bytes.data() + 192, extend, sizeof extend);
     memcpy(bytes.data() + 128, guards, sizeof guards);
@@ -275,6 +279,31 @@ static void chainedPages(const char *firmware) {
         } catch (const std::runtime_error &) {
             assert(p.exception == EC_DABORT_LOWER + 1 && p.faultAddress == address);
             assert(p.cpu.pc == (address ? pc + pageSize : pc));
+        }
+    }
+    // A shared probe must preserve the load's result on a later store
+    // fault, and a cached write-only page must never admit that load.
+    constexpr auto data = Guest::buffer + pageSize;
+    p.put(data, words, sizeof words);
+    for (int i = 0; i < 8; ++i) {
+        p.exception = 0;
+        p.cpu.pc = pc + 256;
+        p.cpu.x[9] = data;
+        p.runSlice();
+        assert(p.cpu.x[9] == words[0]);
+    }
+    for (int mode : {Read, Write}) {
+        assert(p.vm->protect(data, data + pageSize, mode) && p.pointer(data, mode));
+        p.cpu.pc = pc + 256;
+        p.cpu.x[9] = data;
+        p.cpu.x[4] = 0;
+        p.exception = 0;
+        try {
+            p.runSlice();
+            assert(false);
+        } catch (const std::runtime_error &) {
+            assert(p.faultAddress == data + (mode == Read ? 8 : 0));
+            assert(p.cpu.x[4] == (mode == Read ? words[0] : 0));
         }
     }
 }

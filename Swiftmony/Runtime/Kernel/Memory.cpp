@@ -213,7 +213,7 @@ u8 *AddressSpace::translate(u64 base, int prot, size_t index) {
         u64 tag = ~(base >> 12), bias = host - base;
         tags.first = (host & 7) ? FastPage{}
                                 : FastPage{entry.protection & Read ? tag : 0, bias,
-                                           entry.protection & Write ? tag : 0, bias};
+                                           (entry.protection & (Read | Write)) == (Read | Write) ? tag : 0, bias};
         return entry.page;
     };
     auto it = regions.upper_bound(base);

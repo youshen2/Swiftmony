@@ -49,7 +49,7 @@ typedef struct {
         s64 lo;              /* lowest displacement of a memory run */
         u8 *mode_guard;      /* optional FP rounding-mode check */
     };
-    int count, fl;           /* number of memory operations */
+    int count, fl, write;
     s8 v2h[VREG_N], vv2h[32];
     u8 dirty[VREG_N], vdirty[32];
 } DeferredExit;
@@ -714,7 +714,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
     } else {
         ei(e, enc_ldstr(szl, access_op(o), is_st ? hb : hd, 2, va));
     }
-    defer_exit(be, miss, o, 1, (s64)o->imm);
+    defer_exit(be, miss, o, 1, (s64)o->imm)->write = is_st;
     if (o->op == IRO_LDV) be->vdirty[MDESC_RT(desc)] = 1;
     if (o->op == IRO_LD && o->dst != VREG_ZERO) be->dirty[o->dst] = 1;
     be->fl = FL_MEM;
@@ -731,9 +731,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
 static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
     Emit *e = be->e;
     const IROp *o = &ir->ops[i];
-    int is_st = (o->op == IRO_ST);
-    int need = is_st ? 2 : 1;
-    int hb[8], hd[8];
+    int write = 0, regs[8];
 
     s64 lo = (s64)o->imm, hi = lo + (s64)(1u << o->cc);
     for (int t = 1; t < k; t++) {
@@ -747,12 +745,16 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
     int ha = ra_use(be, o->a);
     for (int t = 0; t < k; t++) {
         const IROp *p = &ir->ops[i + t];
-        if (is_st) hb[t] = ra_use(be, p->b);
-        else hd[t] = (p->dst == VREG_ZERO) ? -1 : ra_map_clean(be, p->dst);
+        if (p->op == IRO_ST) {
+            write = 1;
+            regs[t] = ra_use(be, p->b);
+        } else {
+            regs[t] = p->dst == VREG_ZERO ? -1 : ra_map_clean(be, p->dst);
+        }
     }
 
     unsigned va = data_address(e, ha, lo);
-    u8 *miss = probe_data(e, need, va, (unsigned)(hi - lo));
+    u8 *miss = probe_data(e, write ? 2 : 1, va, (unsigned)(hi - lo));
     ei(e, enc_addr(17, 2, va));                   /* x17 = host ptr va0 */
 
     for (int t = 0; t < k; t++) {
@@ -761,7 +763,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
         unsigned szl = p->cc;
         unsigned addr = 17;
         if ((p->aux & MDESC_PAIRBIT) && !(d & ((1u << szl) - 1)) && (d >> szl) <= 63) {
-            const int *regs = is_st ? hb : hd;
+            int is_st = p->op == IRO_ST;
             unsigned a = regs[t] < 0 ? 31 : regs[t], b = regs[t + 1] < 0 ? 31 : regs[t + 1];
             if (!is_st && a == b) a = 16;  /* last destination wins */
             if (szl == 3) {
@@ -773,7 +775,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
             ++t;
             continue;
         }
-        unsigned rt = is_st ? hb[t] : hd[t] < 0 ? 16 : hd[t];
+        unsigned rt = regs[t] < 0 ? 16 : regs[t];
         if (d & ((1u << szl) - 1)) {
             enc_addsub_imm(e, 0, 16, 17, d);
             addr = 16;
@@ -781,10 +783,9 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
         }
         ei(e, enc_ldst0(szl, access_op(p), rt, addr) | ((u32)(d >> szl) << 10));
     }
-    defer_exit(be, miss, o, k, lo);
-    if (!is_st)
-        for (int t = 0; t < k; t++)
-            if (hd[t] >= 0) be->dirty[ir->ops[i + t].dst] = 1;
+    defer_exit(be, miss, o, k, lo)->write = write;
+    for (int t = 0; t < k; t++)
+        if (o[t].op == IRO_LD && regs[t] >= 0) be->dirty[o[t].dst] = 1;
     be->fl = FL_MEM;
 }
 
@@ -809,7 +810,7 @@ static void emit_deferred_exit(BE *be, const DeferredExit *m) {
         return;
     }
     /* A fused run preserves the address in x1 across successive calls. */
-    second_way(e, m->branch, m->op->op == IRO_ST || m->op->op == IRO_STV);
+    second_way(e, m->branch, m->write);
     if (!m->lo) ei(e, enc_mov(1, 1, be->v2h[m->op->a]));
     slow_store_dirty(be);
     if (m->count > 1) ei(e, enc_str(3, 1, 27, FUSE_VA_SLOT));
@@ -843,13 +844,11 @@ static void emit_deferred_exit(BE *be, const DeferredExit *m) {
         if (o->aux & MDESC_PAIRBIT) ++i;
     }
     slow_reload_clobbered(be);
-    if (m->op->op == IRO_LD) {
-        for (int i = 0; i < m->count; ++i) {
-            int dst = m->op[i].dst;
-            if (dst == VREG_ZERO) continue;
-            if (dst >= RESIDENT && !is_caller_saved(be->v2h[dst]))
-                v_load_into(be, dst, be->v2h[dst]);
-        }
+    for (int i = 0; i < m->count; ++i) {
+        int dst = m->op[i].dst;
+        if (m->op[i].op != IRO_LD || dst == VREG_ZERO) continue;
+        if (dst >= RESIDENT && !is_caller_saved(be->v2h[dst]))
+            v_load_into(be, dst, be->v2h[dst]);
     }
     b_to(e, m->resume);
 }
@@ -1917,7 +1916,8 @@ static unsigned stack_span(BE *be, const IRBlock *ir) {
         if (a < lo) lo = a;
         if (b > hi) hi = b;
         /* Consecutive scalar operations already share a probe. */
-        if (!i || o->op >= IRO_LDV || ir->ops[i - 1].op != o->op || ir->ops[i - 1].a != VREG_SP)
+        if (!i || o->op >= IRO_LDV || ir->ops[i - 1].op < IRO_LD ||
+            ir->ops[i - 1].op > IRO_ST || ir->ops[i - 1].a != VREG_SP)
             ++count;
     }
     if (count < 3 || hi - lo > 192) return 0;
@@ -1966,15 +1966,12 @@ int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBl
      * quantum. Restore the PC on the exit path because direct jumps skip it. */
     ei(e, enc_cmp(REG_COUNT, REG_LIMIT));
     u8 *cold = bcond_fwd(e, 2);  /* b.hs */
-    u8 *read_miss = NULL, *write_miss = NULL;
+    u8 *stack_miss = NULL;
     unsigned span = b->split_stack ? 0 : stack_span(&be, ir);
     if (span) {
         ei(e, enc_ldr(3, 3, 28, OFF_SP));
         unsigned va = data_address(e, 3, be.stack_lo);
-        read_miss = probe_data(e, 1, va, span);
-        ei(e, enc_ldr(3, 0, 17, offsetof(FastPage, write_tag)));
-        ei(e, 0xca703000u);                       /* eon x0, x0, x16, lsr #12 */
-        write_miss = cbnz_fwd(e, 1, 0);
+        stack_miss = probe_data(e, 2, va, span);
         ei(e, enc_addr(23, 2, va));
     }
 
@@ -1987,8 +1984,7 @@ int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBl
      * blocks inline when the nearby cold area runs low. */
     be.e = slow;
     fwd_here(slow, cold);
-    fwd_here(slow, read_miss);
-    fwd_here(slow, write_miss);
+    fwd_here(slow, stack_miss);
     guest_address(&be, 16, b->pc);
     b_to(slow, env->save_pc_rx);
     for (DeferredExit *m = exits; m != be.next_exit && !be.e->overflow; ++m) {
