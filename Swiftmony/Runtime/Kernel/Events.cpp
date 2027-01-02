@@ -30,7 +30,14 @@ u32 watchEvents(Watch &watch, const GuestHandle &file, u32 ready, bool consume) 
     if (!(watch.events & 0x80000000))
         return found;
     watch.last &= found;
-    if (auto &source = file->events) {
+    if (auto &input = file->input) {
+        // Every SYN_REPORT wakes evdev readers, even if the queue was
+        // drained and refilled between waits. Each watch consumes its own edge.
+        if (input->reports != watch.observed)
+            watch.last &= ~In;
+        if (consume)
+            watch.observed = input->reports;
+    } else if (auto &source = file->events) {
         if (source->readEdge > watch.observed)
             watch.last &= ~In;
         if (source->writeEdge > watch.observed)

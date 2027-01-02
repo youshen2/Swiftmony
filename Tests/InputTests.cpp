@@ -28,9 +28,15 @@ static void contacts(const char *firmware) {
         return p.get<std::array<int, SMMaxTouches>>(addr + 4);
     };
 
+    auto set = Guest::call(p, 20);
+    u64 watch[] = {0x80000001, 1}; // EPOLLET | EPOLLIN
+    p.put(addr, watch, sizeof watch);
+    assert(Guest::call(p, 21, set, 1, fd, addr) == 0);
+    auto poll = [&] { return Guest::call(p, 22, set, addr, 1, 0); };
     sm_device_touch(&g.device, 0.25f, 0.2f, true);
     sm_device_contact(&g.device, 3, 0.75f, 0.4f, true);
     g.kernel.deliverInput();
+    assert(poll() == 1 && poll() == 0);
     auto tick = g.kernel.interactionUntil - 1;
     p.backgroundUntil = tick + 100;
     p.backgroundElapsed = g.kernel.elapsed + 1;
@@ -69,6 +75,8 @@ static void contacts(const char *firmware) {
     sm_device_touch(&g.device, 0, 0, false);
     sm_device_contact(&g.device, 3, 0.5f, 0.5f, true);
     g.kernel.deliverInput();
+    // A new report wakes an edge-triggered reader even with data queued.
+    assert(poll() == 1);
     auto second = slots();
     assert(second[0] == -1 && second[3] == first[3]);
     assert(Guest::call(p, 29, fd, 0x80184540, addr) == 0);

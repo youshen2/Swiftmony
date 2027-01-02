@@ -231,6 +231,7 @@ void Kernel::deliverInput() {
                 }
             }
             send(0, 0, 0);
+            ++input->reports;
         }
     }
     ++revision;
