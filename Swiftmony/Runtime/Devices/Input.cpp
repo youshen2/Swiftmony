@@ -195,7 +195,9 @@ void Kernel::deliverInput() {
             items.push_back({Input::Key, code, false});
             if (shift)
                 items.push_back({Input::Key, 42, false});
-            d.textAt = now() + 80'000'000;
+            // Allow two refreshes for the IME to consume a stroke, including
+            // the transition from deleting text to composing a new word.
+            d.textAt = now() + 34'000'000;
         }
         auto item = items.front();
         items.pop_front();

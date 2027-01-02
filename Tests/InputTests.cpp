@@ -207,7 +207,7 @@ static void keyboard(const char *firmware) {
     g.kernel.deliverInput();
     keys = events(g, attached);
     assert(keys.size() == 8 && keys[0].code == 42 && keys[2].code == 17 && !keys[6].value);
-    assert(g.device.textDeadline() > p.now());
+    assert(g.device.textDeadline() == p.now() + 34'000'000);
     g.kernel.elapsed += g.device.textDeadline() - p.now();
     g.kernel.deliverInput();
     assert(events(g, attached).front().code == 23);
