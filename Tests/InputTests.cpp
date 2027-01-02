@@ -47,6 +47,10 @@ static void contacts(const char *firmware) {
     g.kernel.elapsed = g.kernel.interactionElapsed;
     p.backgroundElapsed = g.kernel.elapsed + 1;
     assert(p.deferForInput(tick) && !p.deferForInput(tick + 1));
+    g.kernel.animationUntil = tick + 50;
+    assert(p.deferForInput(tick + 1) && !p.deferForInput(tick + 50));
+    g.kernel.animationUntil = tick + 5'000'000'000;
+    assert(!g.kernel.interacting(tick + 4'000'000'001));
     auto normal = p.quantum();
     p.group->clientUntil = p.now() + 1;
     assert(!p.deferForInput(tick));

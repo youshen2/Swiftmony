@@ -255,6 +255,8 @@ bool SMDevice::present(Process &p, const panel::Frame &frame) {
         if (visible)
             state.hasContent = true;
     }
+    if (!p.kernel->nativeBlocks.enabled())
+        p.kernel->animationUntil = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 200'000'000;
     if (first)
         p.log("[显示] 已收到合成器提交的首帧。\n");
     if (visible)
