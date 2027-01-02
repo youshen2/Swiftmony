@@ -115,6 +115,25 @@ static void fusedFlags() {
     exec_a64(&cpu, 0xd51b443f);
 }
 
+static void interpreterState(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    // Four increments, MRS x3,CNTVCT_EL0, then a faulting LDR x2,[x1].
+    // The timer observes only the instructions before MRS.
+    u32 code[pageSize / 4] = {0x91000421, 0x91000421, 0x91000421, 0x91000421, 0xd53be043, 0xf9400022};
+    p.cpu.cntkctl_el1 = 2;
+    p.cpu.pc = 0x20000;
+    auto run = [&](u64 limit) {
+        pd_run(&p.cpu, g.kernel.decoded.get(), reinterpret_cast<const u8 *>(code), &p.exception, limit,
+               p.vm->fast.data(), nullptr);
+    };
+    run(5);
+    assert(!p.exception && p.cpu.x[3] == 1 && p.cpu.pc == 0x20014 && p.cpu.icount == 5);
+    run(8);
+    assert(p.exception == EC_DABORT_LOWER + 1 && p.faultAddress == 4);
+    assert(p.cpu.cur_insn_pc == 0x20014 && p.cpu.pc == p.cpu.cur_insn_pc && p.cpu.icount == 6);
+}
+
 static void executableImages(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -564,6 +583,7 @@ int main(int argc, char **argv) {
     translations(argv[1]);
     mappedResize(argv[1]);
     fusedFlags();
+    interpreterState(argv[1]);
     executableImages(argv[1]);
     chainedPages(argv[1]);
     eventWaits(argv[1]);

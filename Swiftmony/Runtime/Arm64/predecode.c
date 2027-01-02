@@ -601,11 +601,10 @@ static inline bool pd_write128(CPU *c, const FastSet *dtlb, u64 va, const V128 *
 }
 
 /* ---- direct-threaded dispatch ----
- * Conventions (identical to exec_a64's): on entry to a handler,
- * c->cur_insn_pc is the instruction address and c->pc is already +4; branch
- * ops overwrite c->pc. Loads write Rt only after the access succeeds; base
- * writeback commits only after all accesses succeed (a faulted instruction
- * re-executes).
+ * Keep the PC and retirement count in locals until a fallback or exit.
+ * Only generic instructions, SVC and memory helpers can raise exceptions.
+ * Loads write Rt after a successful access. Base writeback requires all
+ * accesses to succeed, and a data abort restarts at the current instruction.
  *
  * Each handler ends in NEXT, which fetches/validates/dispatches the next
  * instruction itself (computed goto). Replicating the dispatch jump into
@@ -838,27 +837,41 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
 #pragma GCC diagnostic pop
     const PDEnt *e;
     u32 insn;
+    u64 pc = c->pc, count = c->icount, current;
 
 #define DISPATCH do { \
-        c->cur_insn_pc = c->pc; \
-        memcpy(&insn, page + (c->pc - fetchPageBase), 4); \
-        c->pc += 4; \
+        current = pc; \
+        memcpy(&insn, page + (pc - fetchPageBase), 4); \
+        pc += 4; \
         e = pd_lookup(cache, insn); \
         goto *pd_tab[e->op]; \
     } while (0)
 
 #define NEXT do { \
-        c->icount++; \
-        if (UNLIKELY(*exception || c->icount >= limit || ((c->pc - fetchPageBase) & ~4092ULL))) \
-            return insn; \
+        if (UNLIKELY(++count >= limit || ((pc - fetchPageBase) & ~4092ULL))) \
+            goto done; \
         DISPATCH; \
     } while (0)
+
+#define ACCESS(op) do { if (UNLIKELY(!(op))) goto fault; } while (0)
 
     DISPATCH;
 
 L_GENERIC:
-    exec_a64(c, insn); NEXT;
+    c->cur_insn_pc = current;
+    c->pc = pc;
+    c->icount = count;
+    exec_a64(c, insn);
+    pc = c->pc;
+    if (UNLIKELY(*exception)) {
+        c->icount = count + 1;
+        return insn;
+    }
+    NEXT;
 L_SVC:
+    c->cur_insn_pc = current;
+    c->pc = pc;
+    c->icount = count;
     pd_svc(c, insn);
     ++c->icount;
     return insn;
@@ -886,15 +899,15 @@ L_REV32:
 
     /* ---- branches ---- */
 L_B:
-    c->pc = c->cur_insn_pc + e->imm; NEXT;
+    pc = current + e->imm; NEXT;
 L_BL:
-        set_x(c, 30, c->cur_insn_pc + 4);
-        c->pc = c->cur_insn_pc + e->imm;
+        set_x(c, 30, current + 4);
+        pc = current + e->imm;
         NEXT;
 #define BRANCH(taken) do { \
-        if (taken) c->pc = c->cur_insn_pc + e->imm; \
+        if (taken) pc = current + e->imm; \
         else if (history) { \
-            unsigned slot = (unsigned)(c->cur_insn_pc - fetchPageBase) / 4; \
+            unsigned slot = (unsigned)(current - fetchPageBase) / 4; \
             history->fallthrough[slot / 64] |= 1ULL << (slot % 64); \
         } \
     } while (0)
@@ -921,12 +934,12 @@ L_TBNZ:
     NEXT;
 #undef BRANCH
 L_BR:
-    c->pc = reg_x(c, e->rn); NEXT;
+    pc = reg_x(c, e->rn); NEXT;
 L_BLR:
     {
         u64 tgt = reg_x(c, e->rn);           /* read before writing x30 */
-        set_x(c, 30, c->cur_insn_pc + 4);
-        c->pc = tgt;
+        set_x(c, 30, current + 4);
+        pc = tgt;
         NEXT;
     }
 
@@ -994,9 +1007,9 @@ L_MOVK32:
         set_x(c, e->rd, (u32)((reg_x(c, e->rd) & ~(0xffffULL << e->rm)) | e->imm));
         NEXT;
 L_ADR:
-    set_x(c, e->rd, c->cur_insn_pc + e->imm); NEXT;
+    set_x(c, e->rd, current + e->imm); NEXT;
 L_ADRP:
-    set_x(c, e->rd, (c->cur_insn_pc & ~0xfffULL) + e->imm); NEXT;
+    set_x(c, e->rd, (current & ~0xfffULL) + e->imm); NEXT;
 
     /* ---- bitfield aliases ---- */
 L_LSL64I:
@@ -1318,134 +1331,143 @@ L_RORV32:
 L_LDR64U:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (pd_read(c, dtlb, va, 8, &v)) set_x(c, e->rd, v);
+        ACCESS(pd_read(c, dtlb, va, 8, &v));
+        set_x(c, e->rd, v);
         NEXT;
     }
 L_LDR32U:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (pd_read(c, dtlb, va, 4, &v)) set_x(c, e->rd, (u32)v);
+        ACCESS(pd_read(c, dtlb, va, 4, &v));
+        set_x(c, e->rd, (u32)v);
         NEXT;
     }
 L_LDRB:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (pd_read(c, dtlb, va, 1, &v)) set_x(c, e->rd, v);
+        ACCESS(pd_read(c, dtlb, va, 1, &v));
+        set_x(c, e->rd, v);
         NEXT;
     }
 L_LDRH:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (pd_read(c, dtlb, va, 2, &v)) set_x(c, e->rd, v);
+        ACCESS(pd_read(c, dtlb, va, 2, &v));
+        set_x(c, e->rd, v);
         NEXT;
     }
 L_LDRSB64:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (pd_read(c, dtlb, va, 1, &v)) set_x(c, e->rd, sign_extend(v, 8));
+        ACCESS(pd_read(c, dtlb, va, 1, &v));
+        set_x(c, e->rd, sign_extend(v, 8));
         NEXT;
     }
 L_LDRSB32:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (pd_read(c, dtlb, va, 1, &v)) set_x(c, e->rd, (u32)sign_extend(v, 8));
+        ACCESS(pd_read(c, dtlb, va, 1, &v));
+        set_x(c, e->rd, (u32)sign_extend(v, 8));
         NEXT;
     }
 L_LDRSH64:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (pd_read(c, dtlb, va, 2, &v)) set_x(c, e->rd, sign_extend(v, 16));
+        ACCESS(pd_read(c, dtlb, va, 2, &v));
+        set_x(c, e->rd, sign_extend(v, 16));
         NEXT;
     }
 L_LDRSH32:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (pd_read(c, dtlb, va, 2, &v)) set_x(c, e->rd, (u32)sign_extend(v, 16));
+        ACCESS(pd_read(c, dtlb, va, 2, &v));
+        set_x(c, e->rd, (u32)sign_extend(v, 16));
         NEXT;
     }
 L_LDRSW:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (pd_read(c, dtlb, va, 4, &v)) set_x(c, e->rd, sign_extend(v, 32));
+        ACCESS(pd_read(c, dtlb, va, 4, &v));
+        set_x(c, e->rd, sign_extend(v, 32));
         NEXT;
     }
 L_STR64U:
-    pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, 8, reg_x(c, e->rd)); NEXT;
+    ACCESS(pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, 8, reg_x(c, e->rd))); NEXT;
 L_STR32U:
-    pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, 4, reg_x(c, e->rd)); NEXT;
+    ACCESS(pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, 4, reg_x(c, e->rd))); NEXT;
 L_STRB:
-    pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, 1, reg_x(c, e->rd)); NEXT;
+    ACCESS(pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, 1, reg_x(c, e->rd))); NEXT;
 L_STRH:
-    pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, 2, reg_x(c, e->rd)); NEXT;
+    ACCESS(pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, 2, reg_x(c, e->rd))); NEXT;
 
     /* ---- pre/post-indexed (writeback commits only after success) ---- */
 L_LDR64PRE:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (!pd_read(c, dtlb, va, 8, &v)) NEXT;
+        ACCESS(pd_read(c, dtlb, va, 8, &v));
         set_x(c, e->rd, v); set_xsp(c, e->rn, va);
         NEXT;
     }
 L_LDR64POST:
     {
         u64 base = reg_xsp(c, e->rn), v;
-        if (!pd_read(c, dtlb, base, 8, &v)) NEXT;
+        ACCESS(pd_read(c, dtlb, base, 8, &v));
         set_x(c, e->rd, v); set_xsp(c, e->rn, base + e->imm);
         NEXT;
     }
 L_LDR32PRE:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm, v;
-        if (!pd_read(c, dtlb, va, 4, &v)) NEXT;
+        ACCESS(pd_read(c, dtlb, va, 4, &v));
         set_x(c, e->rd, (u32)v); set_xsp(c, e->rn, va);
         NEXT;
     }
 L_LDR32POST:
     {
         u64 base = reg_xsp(c, e->rn), v;
-        if (!pd_read(c, dtlb, base, 4, &v)) NEXT;
+        ACCESS(pd_read(c, dtlb, base, 4, &v));
         set_x(c, e->rd, (u32)v); set_xsp(c, e->rn, base + e->imm);
         NEXT;
     }
 L_STR64PRE:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm;
-        if (!pd_write(c, dtlb, va, 8, reg_x(c, e->rd))) NEXT;
+        ACCESS(pd_write(c, dtlb, va, 8, reg_x(c, e->rd)));
         set_xsp(c, e->rn, va);
         NEXT;
     }
 L_STR64POST:
     {
         u64 base = reg_xsp(c, e->rn);
-        if (!pd_write(c, dtlb, base, 8, reg_x(c, e->rd))) NEXT;
+        ACCESS(pd_write(c, dtlb, base, 8, reg_x(c, e->rd)));
         set_xsp(c, e->rn, base + e->imm);
         NEXT;
     }
 L_STR32PRE:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm;
-        if (!pd_write(c, dtlb, va, 4, reg_x(c, e->rd))) NEXT;
+        ACCESS(pd_write(c, dtlb, va, 4, reg_x(c, e->rd)));
         set_xsp(c, e->rn, va);
         NEXT;
     }
 L_STR32POST:
     {
         u64 base = reg_xsp(c, e->rn);
-        if (!pd_write(c, dtlb, base, 4, reg_x(c, e->rd))) NEXT;
+        ACCESS(pd_write(c, dtlb, base, 4, reg_x(c, e->rd)));
         set_xsp(c, e->rn, base + e->imm);
         NEXT;
     }
 L_LDRBPOST:
     {
         u64 base = reg_xsp(c, e->rn), v;
-        if (!pd_read(c, dtlb, base, 1, &v)) NEXT;
+        ACCESS(pd_read(c, dtlb, base, 1, &v));
         set_x(c, e->rd, v); set_xsp(c, e->rn, base + e->imm);
         NEXT;
     }
 L_STRBPOST:
     {
         u64 base = reg_xsp(c, e->rn);
-        if (!pd_write(c, dtlb, base, 1, reg_x(c, e->rd))) NEXT;
+        ACCESS(pd_write(c, dtlb, base, 1, reg_x(c, e->rd)));
         set_xsp(c, e->rn, base + e->imm);
         NEXT;
     }
@@ -1457,14 +1479,14 @@ L_LDR64RO:
                  pd_extend_reg(reg_x(c, e->rm), (unsigned)(e->imm >> 3) & 7,
                                (unsigned)e->imm & 7);
         u64 v;
-        if (e->op == PD_LDR64RO) { if (pd_read(c, dtlb, va, 8, &v)) set_x(c, e->rd, v); }
-        else if (e->op == PD_LDR32RO) { if (pd_read(c, dtlb, va, 4, &v)) set_x(c, e->rd, (u32)v); }
-        else if (e->op == PD_LDRBRO) { if (pd_read(c, dtlb, va, 1, &v)) set_x(c, e->rd, v); }
-        else if (e->op == PD_LDRHRO) { if (pd_read(c, dtlb, va, 2, &v)) set_x(c, e->rd, v); }
-        else if (e->op == PD_STR64RO) pd_write(c, dtlb, va, 8, reg_x(c, e->rd));
-        else if (e->op == PD_STR32RO) pd_write(c, dtlb, va, 4, reg_x(c, e->rd));
-        else if (e->op == PD_STRBRO) pd_write(c, dtlb, va, 1, reg_x(c, e->rd));
-        else pd_write(c, dtlb, va, 2, reg_x(c, e->rd));
+        if (e->op == PD_LDR64RO) { ACCESS(pd_read(c, dtlb, va, 8, &v)); set_x(c, e->rd, v); }
+        else if (e->op == PD_LDR32RO) { ACCESS(pd_read(c, dtlb, va, 4, &v)); set_x(c, e->rd, (u32)v); }
+        else if (e->op == PD_LDRBRO) { ACCESS(pd_read(c, dtlb, va, 1, &v)); set_x(c, e->rd, v); }
+        else if (e->op == PD_LDRHRO) { ACCESS(pd_read(c, dtlb, va, 2, &v)); set_x(c, e->rd, v); }
+        else if (e->op == PD_STR64RO) ACCESS(pd_write(c, dtlb, va, 8, reg_x(c, e->rd)));
+        else if (e->op == PD_STR32RO) ACCESS(pd_write(c, dtlb, va, 4, reg_x(c, e->rd)));
+        else if (e->op == PD_STRBRO) ACCESS(pd_write(c, dtlb, va, 1, reg_x(c, e->rd)));
+        else ACCESS(pd_write(c, dtlb, va, 2, reg_x(c, e->rd)));
         NEXT;
     }
 
@@ -1472,21 +1494,26 @@ L_LDR64RO:
 L_LDRLIT64:
     {
         u64 v;
-        if (pd_read(c, dtlb, c->cur_insn_pc + e->imm, 8, &v)) set_x(c, e->rd, v);
+        ACCESS(pd_read(c, dtlb, current + e->imm, 8, &v));
+        set_x(c, e->rd, v);
         NEXT;
     }
 L_LDRLIT32:
     {
         u64 v;
-        if (pd_read(c, dtlb, c->cur_insn_pc + e->imm, 4, &v)) set_x(c, e->rd, (u32)v);
+        ACCESS(pd_read(c, dtlb, current + e->imm, 4, &v));
+        set_x(c, e->rd, (u32)v);
         NEXT;
     }
 L_LDRLITV:
     {   /* SIMD&FP literal: rm = byte count 4/8/16; zero-extends into V[rd] */
         V128 v; v.d[0] = 0; v.d[1] = 0;
-        u64 va = c->cur_insn_pc + e->imm;
-        if (e->rm == 16) { if (pd_read128(c, dtlb, va, &v)) c->v[e->rd] = v; }
-        else { u64 t; if (pd_read(c, dtlb, va, e->rm, &t)) { v.d[0] = t; c->v[e->rd] = v; } }
+        u64 va = current + e->imm;
+        if (e->rm == 16)
+            ACCESS(pd_read128(c, dtlb, va, &v));
+        else
+            ACCESS(pd_read(c, dtlb, va, e->rm, &v.d[0]));
+        c->v[e->rd] = v;
         NEXT;
     }
 
@@ -1500,12 +1527,13 @@ L_LDP64:
         u64 addr = post ? base : base + e->imm;
         if (is64) {
             V128 pair;
-            if (!pd_read128(c, dtlb, addr, &pair)) NEXT;
+            ACCESS(pd_read128(c, dtlb, addr, &pair));
             set_x(c, e->rd, pair.d[0]);
             set_x(c, e->rm, pair.d[1]);
         } else {
             u64 a, b;
-            if (!pd_read(c, dtlb, addr, 4, &a) || !pd_read(c, dtlb, addr + 4, 4, &b)) NEXT;
+            ACCESS(pd_read(c, dtlb, addr, 4, &a));
+            ACCESS(pd_read(c, dtlb, addr + 4, 4, &b));
             set_x(c, e->rd, a);
             set_x(c, e->rm, b);
         }
@@ -1523,10 +1551,10 @@ L_STP64:
             V128 pair;
             pair.d[0] = reg_x(c, e->rd);
             pair.d[1] = reg_x(c, e->rm);
-            if (!pd_write128(c, dtlb, addr, &pair)) NEXT;
+            ACCESS(pd_write128(c, dtlb, addr, &pair));
         } else {
-            if (!pd_write(c, dtlb, addr, 4, reg_x(c, e->rd))) NEXT;
-            if (!pd_write(c, dtlb, addr + 4, 4, reg_x(c, e->rm))) NEXT;
+            ACCESS(pd_write(c, dtlb, addr, 4, reg_x(c, e->rd)));
+            ACCESS(pd_write(c, dtlb, addr + 4, 4, reg_x(c, e->rm)));
         }
         if (wb) set_xsp(c, e->rn, post ? base + e->imm : addr);
         NEXT;
@@ -1536,27 +1564,27 @@ L_STP64:
 L_LDRQ:
     {
         V128 v;
-        if (pd_read128(c, dtlb, reg_xsp(c, e->rn) + e->imm, &v)) c->v[e->rd] = v;
+        ACCESS(pd_read128(c, dtlb, reg_xsp(c, e->rn) + e->imm, &v));
+        c->v[e->rd] = v;
         NEXT;
     }
 L_STRQ:
-    pd_write128(c, dtlb, reg_xsp(c, e->rn) + e->imm, &c->v[e->rd]); NEXT;
+    ACCESS(pd_write128(c, dtlb, reg_xsp(c, e->rn) + e->imm, &c->v[e->rd])); NEXT;
 L_LDRV:
     {   /* rm = byte count 1/2/4/8; high half cleared */
         u64 t;
-        if (pd_read(c, dtlb, reg_xsp(c, e->rn) + e->imm, e->rm, &t)) {
-            c->v[e->rd].d[0] = t;
-            c->v[e->rd].d[1] = 0;
-        }
+        ACCESS(pd_read(c, dtlb, reg_xsp(c, e->rn) + e->imm, e->rm, &t));
+        c->v[e->rd].d[0] = t;
+        c->v[e->rd].d[1] = 0;
         NEXT;
     }
 L_STRV:
-    pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, e->rm, c->v[e->rd].d[0]); NEXT;
+    ACCESS(pd_write(c, dtlb, reg_xsp(c, e->rn) + e->imm, e->rm, c->v[e->rd].d[0])); NEXT;
 L_LDRQPRE:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm;
         V128 v;
-        if (!pd_read128(c, dtlb, va, &v)) NEXT;
+        ACCESS(pd_read128(c, dtlb, va, &v));
         c->v[e->rd] = v; set_xsp(c, e->rn, va);
         NEXT;
     }
@@ -1564,21 +1592,21 @@ L_LDRQPOST:
     {
         u64 base = reg_xsp(c, e->rn);
         V128 v;
-        if (!pd_read128(c, dtlb, base, &v)) NEXT;
+        ACCESS(pd_read128(c, dtlb, base, &v));
         c->v[e->rd] = v; set_xsp(c, e->rn, base + e->imm);
         NEXT;
     }
 L_STRQPRE:
     {
         u64 va = reg_xsp(c, e->rn) + e->imm;
-        if (!pd_write128(c, dtlb, va, &c->v[e->rd])) NEXT;
+        ACCESS(pd_write128(c, dtlb, va, &c->v[e->rd]));
         set_xsp(c, e->rn, va);
         NEXT;
     }
 L_STRQPOST:
     {
         u64 base = reg_xsp(c, e->rn);
-        if (!pd_write128(c, dtlb, base, &c->v[e->rd])) NEXT;
+        ACCESS(pd_write128(c, dtlb, base, &c->v[e->rd]));
         set_xsp(c, e->rn, base + e->imm);
         NEXT;
     }
@@ -1592,9 +1620,9 @@ L_LDPQ:
         u64 base = reg_xsp(c, e->rn);
         u64 addr = post ? base : base + e->imm;
         V128 v;
-        if (!pd_read128(c, dtlb, addr, &v)) NEXT;
+        ACCESS(pd_read128(c, dtlb, addr, &v));
         c->v[e->rd] = v;
-        if (!pd_read128(c, dtlb, addr + 16, &v)) NEXT;
+        ACCESS(pd_read128(c, dtlb, addr + 16, &v));
         c->v[e->rm] = v;
         if (wb) set_xsp(c, e->rn, post ? base + e->imm : addr);
         NEXT;
@@ -1605,8 +1633,8 @@ L_STPQ:
         bool wb = post || e->op == PD_STPQPRE;
         u64 base = reg_xsp(c, e->rn);
         u64 addr = post ? base : base + e->imm;
-        if (!pd_write128(c, dtlb, addr, &c->v[e->rd])) NEXT;
-        if (!pd_write128(c, dtlb, addr + 16, &c->v[e->rm])) NEXT;
+        ACCESS(pd_write128(c, dtlb, addr, &c->v[e->rd]));
+        ACCESS(pd_write128(c, dtlb, addr + 16, &c->v[e->rm]));
         if (wb) set_xsp(c, e->rn, post ? base + e->imm : addr);
         NEXT;
     }
@@ -1617,9 +1645,9 @@ L_LDPD:
         u64 base = reg_xsp(c, e->rn);
         u64 addr = post ? base : base + e->imm;
         u64 t;
-        if (!pd_read(c, dtlb, addr, 8, &t)) NEXT;
+        ACCESS(pd_read(c, dtlb, addr, 8, &t));
         c->v[e->rd].d[0] = t; c->v[e->rd].d[1] = 0;
-        if (!pd_read(c, dtlb, addr + 8, 8, &t)) NEXT;
+        ACCESS(pd_read(c, dtlb, addr + 8, 8, &t));
         c->v[e->rm].d[0] = t; c->v[e->rm].d[1] = 0;
         if (wb) set_xsp(c, e->rn, post ? base + e->imm : addr);
         NEXT;
@@ -1630,12 +1658,23 @@ L_STPD:
         bool wb = post || e->op == PD_STPDPRE;
         u64 base = reg_xsp(c, e->rn);
         u64 addr = post ? base : base + e->imm;
-        if (!pd_write(c, dtlb, addr, 8, c->v[e->rd].d[0])) NEXT;
-        if (!pd_write(c, dtlb, addr + 8, 8, c->v[e->rm].d[0])) NEXT;
+        ACCESS(pd_write(c, dtlb, addr, 8, c->v[e->rd].d[0]));
+        ACCESS(pd_write(c, dtlb, addr + 8, 8, c->v[e->rm].d[0]));
         if (wb) set_xsp(c, e->rn, post ? base + e->imm : addr);
         NEXT;
     }
 
+fault:
+    // The memory helper supplied the syndrome and fault address.
+    // Publish the precise PC together with the faulting instruction's count.
+    pc = current;
+    ++count;
+done:
+    c->cur_insn_pc = current;
+    c->pc = pc;
+    c->icount = count;
+    return insn;
+#undef ACCESS
 #undef NEXT
 #undef DISPATCH
 }
