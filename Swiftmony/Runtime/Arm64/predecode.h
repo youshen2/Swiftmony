@@ -53,7 +53,7 @@ enum {
     PD_CBZ64, PD_CBZ32, PD_CBNZ64, PD_CBNZ32,
     PD_TBZ, PD_TBNZ,
     PD_BR, PD_BLR,    /* PD_BR also covers RET (identical semantics) */
-    PD_SVC,
+    PD_SVC, PD_TPIDR,
 
     /* add/sub immediate (imm pre-shifted; SUBS imm stored pre-inverted) */
     PD_ADD64I, PD_ADD32I, PD_SUB64I, PD_SUB32I,
@@ -117,7 +117,7 @@ enum {
     /* pre/post-indexed with writeback (imm = simm9) */
     PD_LDR64PRE, PD_LDR64POST, PD_LDR32PRE, PD_LDR32POST,
     PD_STR64PRE, PD_STR64POST, PD_STR32PRE, PD_STR32POST,
-    PD_LDRBPOST, PD_STRBPOST,
+    PD_LDRBPOST, PD_STRBPOST, PD_NARROWWB,
     /* register offset (imm = option<<3 | shift) */
     PD_LDR64RO, PD_LDR32RO, PD_LDRBRO, PD_LDRHRO,
     PD_STR64RO, PD_STR32RO, PD_STRBRO, PD_STRHRO,

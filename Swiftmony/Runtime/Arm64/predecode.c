@@ -184,6 +184,10 @@ static void fill_branch(PDEnt *e, u32 insn) {
         e->op = PD_SVC;
         return;
     }
+    if ((insn & 0xffffffe0u) == 0xd53bd040u) {      /* MRS TPIDR_EL0 */
+        e->op = PD_TPIDR;
+        return;
+    }
     if ((insn & 0xffffffe0u) == 0xd53b00e0u) {      /* MRS DCZID_EL0 */
         e->op = PD_MOVI;
         e->imm = 4;                                  /* DC ZVA spans 64 bytes */
@@ -332,6 +336,7 @@ static void fill_ldst(PDEnt *e, u32 insn) {
             else if (size == 2 && opc == 0) e->op = post ? PD_STR32POST : PD_STR32PRE;
             else if (size == 0 && opc == 1 && post) e->op = PD_LDRBPOST;
             else if (size == 0 && opc == 0 && post) e->op = PD_STRBPOST;
+            else if (size < 2 || (size == 2 && opc == 2)) e->op = PD_NARROWWB;
             else return;
             e->imm = imm9;
             return;
@@ -706,6 +711,7 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_EOR32I] = &&L_EOR32I,
         [PD_ANDS64I] = &&L_ANDS64I,
         [PD_ANDS32I] = &&L_ANDS32I,
+        [PD_TPIDR] = &&L_TPIDR,
         [PD_MOVI] = &&L_MOVI,
         [PD_MOVK64] = &&L_MOVK64,
         [PD_MOVK32] = &&L_MOVK32,
@@ -840,6 +846,7 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_STR64POST] = &&L_STR64POST,
         [PD_STR32PRE] = &&L_STR32PRE,
         [PD_STR32POST] = &&L_STR32POST,
+        [PD_NARROWWB] = &&L_NARROWWB,
         [PD_LDRBPOST] = &&L_LDRBPOST,
         [PD_STRBPOST] = &&L_STRBPOST,
         [PD_LDR64RO] = &&L_LDR64RO,
@@ -1128,6 +1135,8 @@ L_ANDS32I:
     }
 
     /* ---- move wide / PC-relative ---- */
+L_TPIDR:
+    set_x(c, e->rd, c->tpidr[0]); NEXT;
 L_MOVI:
     set_x(c, e->rd, e->imm); NEXT;   /* MOVZ/MOVN, precomputed */
 L_MOVK64:
@@ -1605,6 +1614,25 @@ L_STR32POST:
         u64 base = reg_xsp(c, e->rn);
         ACCESS(pd_write(c, dtlb, base, 4, reg_x(c, e->rd)));
         set_xsp(c, e->rn, base + e->imm);
+        NEXT;
+    }
+L_NARROWWB:
+    {
+        u64 base = reg_xsp(c, e->rn), next = base + e->imm;
+        u64 va = (e->insn & (1u << 11)) ? next : base;
+        unsigned size = e->insn >> 30, opc = (e->insn >> 22) & 3;
+        if (!opc) {
+            u64 v = reg_x(c, e->rd);
+            ACCESS(size ? pd_write(c, dtlb, va, 2, v) : pd_write(c, dtlb, va, 1, v));
+        } else {
+            u64 v;
+            if (!size) ACCESS(pd_read(c, dtlb, va, 1, &v));
+            else if (size == 1) ACCESS(pd_read(c, dtlb, va, 2, &v));
+            else ACCESS(pd_read(c, dtlb, va, 4, &v));
+            if (opc >= 2) v = sign_extend(v, 8u << size);
+            set_x_sz(c, e->rd, opc != 3, v);
+        }
+        set_xsp(c, e->rn, next);
         NEXT;
     }
 L_LDRBPOST:

@@ -258,6 +258,16 @@ static void interpreterState(const char *firmware) {
     assert(!p.exception && p.cpu.pc == 0x2002c && p.cpu.x[5] == p.cpu.x[1] && !p.cpu.x[6]);
     run(4);
     assert(!p.exception && p.cpu.x[6] == p.cpu.x[2] && p.cpu.x[7] == p.cpu.x[3]);
+    // Read TLS, pre-index a signed halfword, then post-index a signed
+    // byte into W3. The second sign extension must clear the upper word.
+    u32 indexed[] = {0xd53bd041, 0x789fec22, 0x38c01423, 0x78002422};
+    memcpy(code + 12, indexed, sizeof indexed);
+    p.cpu.tpidr[0] = Guest::buffer + 2;
+    u16 value = 0xff80;
+    p.put(Guest::buffer, &value, sizeof value);
+    run(8);
+    assert(!p.exception && p.cpu.x[1] == Guest::buffer + 3 && p.cpu.x[2] == (u64)-128);
+    assert(p.cpu.x[3] == 0xffffff80 && p.get<u16>(Guest::buffer + 1) == value);
     p.cpu.icount = 0;
     p.cpu.x[1] = 0;
     // The compare fast path must stop before fetching across a page boundary.

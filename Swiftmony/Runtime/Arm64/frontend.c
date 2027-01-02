@@ -777,11 +777,10 @@ static int fe_atomic(IRBlock *ir, u32 insn, u64 pc) {
 }
 
 /* Load/store forms predecode leaves PD_GENERIC (decode.c ldst_register /
- * ldst_pair / ldst_literal are the reference): signed and sub-word pre/post
- * index, signed register-offset, all SIMD register-offset and non-Q
- * writeback forms, LDRSW literal, LDPSW, the non-temporal pairs and S-sized
- * vector pairs. Address math and commit order mirror the interpreter:
- * writeback only after a successful access, computed from the old base.
+ * ldst_pair / ldst_literal are the reference): signed register-offset,
+ * all SIMD register-offset and non-Q writeback forms, LDRSW literal, LDPSW,
+ * the non-temporal pairs and S-sized vector pairs. Compute writeback
+ * from the old base and commit only after a successful access.
  * Returns 1 when handled (caller counts the insn); 0 = helper. */
 static int fe_ldst_extra(IRBlock *ir, u32 insn, u64 pc) {
     if (((insn >> 25) & 5) != 4) return 0;         /* loads/stores top group */
@@ -876,15 +875,7 @@ static int fe_ldst_extra(IRBlock *ir, u32 insn, u64 pc) {
         put_wb(ir, rn, imm9);
         return 1;
     }
-    if (opc == 0) {                                /* store, any size */
-        put_st(ir, rsp(rn), pre ? imm9 : 0, rx(rt), size, pc);
-        put_wb(ir, rn, imm9);
-        return 1;
-    }
-    if (opc == 2 && size == 3) return 0;           /* PRFM-with-wb: helper */
-    if (opc == 3 && size >= 2) return 0;           /* undefined: helper */
-    put_ld_wb(ir, rn, imm9, rt, size, opc >= 2, opc != 3, pre, pc);
-    return 1;
+    return 0;                                      /* integer writeback: PD covers */
 }
 
 /* LD1/ST1 multiple-structure, contiguous forms only (decode.c
@@ -1129,6 +1120,10 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
             break;
 
         /* ---- move wide / PC-relative ---- */
+        case PD_TPIDR:
+            if (e->rd != 31)
+                ir_put(ir, IRO_CPULD, 1, e->rd, VREG_ZERO, 0, 0, offsetof(CPU, tpidr), 0);
+            break;
         case PD_MOVI:
             if (rx(e->rd) != VREG_ZERO)
                 ir_put(ir, IRO_MOVI, 1, e->rd, 0, 0, 0, e->imm, 0);
@@ -1429,16 +1424,20 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
 
         /* pre/post-indexed (imm = simm9); writeback after the access, from
          * the old base (put_ld_wb handles the rd==rn base-clobber case) */
-        case PD_LDR64PRE:  put_ld_wb(ir, e->rn, (s64)e->imm, e->rd, 3, 0, 1, 1, pc); break;
-        case PD_LDR64POST: put_ld_wb(ir, e->rn, (s64)e->imm, e->rd, 3, 0, 1, 0, pc); break;
-        case PD_LDR32PRE:  put_ld_wb(ir, e->rn, (s64)e->imm, e->rd, 2, 0, 0, 1, pc); break;
-        case PD_LDR32POST: put_ld_wb(ir, e->rn, (s64)e->imm, e->rd, 2, 0, 0, 0, pc); break;
-        case PD_STR64PRE:  put_st(ir, rsp(e->rn), (s64)e->imm, rx(e->rd), 3, pc); put_wb(ir, e->rn, (s64)e->imm); break;
-        case PD_STR64POST: put_st(ir, rsp(e->rn), 0,          rx(e->rd), 3, pc); put_wb(ir, e->rn, (s64)e->imm); break;
-        case PD_STR32PRE:  put_st(ir, rsp(e->rn), (s64)e->imm, rx(e->rd), 2, pc); put_wb(ir, e->rn, (s64)e->imm); break;
-        case PD_STR32POST: put_st(ir, rsp(e->rn), 0,          rx(e->rd), 2, pc); put_wb(ir, e->rn, (s64)e->imm); break;
-        case PD_LDRBPOST:  put_ld_wb(ir, e->rn, (s64)e->imm, e->rd, 0, 0, 1, 0, pc); break;
-        case PD_STRBPOST:  put_st(ir, rsp(e->rn), 0,          rx(e->rd), 0, pc); put_wb(ir, e->rn, (s64)e->imm); break;
+        case PD_LDR64PRE: case PD_LDR64POST: case PD_LDR32PRE: case PD_LDR32POST:
+        case PD_STR64PRE: case PD_STR64POST: case PD_STR32PRE: case PD_STR32POST:
+        case PD_LDRBPOST: case PD_STRBPOST: case PD_NARROWWB: {
+            unsigned size = insn >> 30, opc = (insn >> 22) & 3;
+            int pre = (insn >> 11) & 1;
+            if (opc) {
+                put_ld_wb(ir, e->rn, (s64)e->imm, e->rd, size, opc >= 2,
+                          size == 3 || opc == 2, pre, pc);
+            } else {
+                put_st(ir, rsp(e->rn), pre ? (s64)e->imm : 0, rx(e->rd), size, pc);
+                put_wb(ir, e->rn, (s64)e->imm);
+            }
+            break;
+        }
 
         /* register offset (imm = option<<3 | shift): va = base + extend(rm) */
         case PD_LDR64RO: case PD_LDR32RO: case PD_LDRBRO: case PD_LDRHRO:
@@ -1626,12 +1625,6 @@ static int fe_insn(IRBlock *ir, const PDEnt *e, u64 pc) {
                     if (rt != 31)
                         ir_put(ir, IRO_CPULD, 0, (u8)rt, VREG_ZERO, 0, 0,
                                offsetof(CPU, fpcr), 0);
-                    break;
-                }
-                if ((insn & 0xFFFFFFE0u) == 0xD53BD040u) {   /* MRS Xt, TPIDR_EL0 */
-                    if (rt != 31)
-                        ir_put(ir, IRO_CPULD, 1, (u8)rt, VREG_ZERO, 0, 0,
-                               offsetof(CPU, tpidr), 0);     /* tpidr[0] */
                     break;
                 }
                 if ((insn & 0xFFFFFFE0u) == 0xD53BD060u) {   /* MRS Xt, TPIDRRO_EL0 */
