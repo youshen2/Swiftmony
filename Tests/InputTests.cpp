@@ -111,14 +111,17 @@ static void keyboard(const char *firmware) {
     auto open = [&] { return (int)Guest::call(p, 56, -100, g.text("/dev/input/event2"), 0x800); };
     assert(open() == -2);
     sm_device_keyboard(&g.device, true);
+    // A paste can arrive in the same batch as keyboard hotplug.
+    sm_device_key(&g.device, sm_keyboard_code(0xe1), true);
     g.kernel.deliverInput();
     assert(Guest::call(p, 63, watch, addr, 32) == 32);
     assert(p.get<int>(addr + 4) == 0x100 && p.stringAt(addr + 16) == "event2");
+    auto writer = Guest::call(p, 56, -100, g.text("/dev/input/event2"), 1);
+    assert(writer >= 0 && !g.device.inputReady);
+    sm_device_key(&g.device, sm_keyboard_code(4), true);
     auto fd = open();
     int buttons = Guest::call(p, 56, -100, g.text("/dev/input/event1"), 0x800);
     assert(fd >= 0 && buttons >= 0);
-    sm_device_key(&g.device, sm_keyboard_code(0xe1), true);
-    sm_device_key(&g.device, sm_keyboard_code(4), true);
     sm_device_key(&g.device, sm_keyboard_code(4), false);
     assert(sm_keyboard_code(0x4f) == 106 && sm_keyboard_code(0x58) == 96);
     assert(sm_keyboard_code(0xffff) == 0);
@@ -134,6 +137,10 @@ static void keyboard(const char *firmware) {
     g.kernel.deliverInput();
     auto keys = events(g, fd);
     assert(keys.size() == 6 && keys[0].code == 42 && keys[2].code == 30 && !keys[4].value);
+    assert(Guest::call(p, 63, writer, addr, 24) == -9);
+    auto second = open();
+    g.kernel.deliverInput();
+    assert(Guest::call(p, 63, second, addr, 24) == -11);
     auto home = events(g, buttons);
     assert(home.size() == 2 && home[0].code == 172);
     auto pressed = [&](int device, int code) {

@@ -122,6 +122,7 @@ struct Kernel {
                                            (elapsed < interactionElapsed || tick < animationUntil));
     }
     void deliverInput();
+    void keyboardOpened();
     u64 transactions = 0;
     std::set<std::string> packagesOpened;
     u32 verifiedFiles = 0;

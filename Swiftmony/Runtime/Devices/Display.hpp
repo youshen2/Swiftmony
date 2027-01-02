@@ -28,6 +28,8 @@ struct SMDevice {
         int x = 0, y = 0;
     };
     std::deque<Input> events;
+    // Owned by the guest thread between keyboard hotplug and the first open.
+    std::optional<std::deque<Input>> openingKeys;
     void enqueue(Input item);
     struct Battery {
         uint8_t percent;

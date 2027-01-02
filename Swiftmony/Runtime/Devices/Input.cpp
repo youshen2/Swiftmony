@@ -1,6 +1,7 @@
 #include "../Kernel/Process.hpp"
 #include "Display.hpp"
 #include "Input.hpp"
+#include <utility>
 
 namespace {
 constexpr int absX = 0, absY = 1, slot = 47, posX = 53, posY = 54, tracking = 57;
@@ -89,6 +90,19 @@ void Scratch::inputDevice(int i) {
     putText(event + "/device", "..", S_IFLNK | 0777);
 }
 
+// UIKit can deliver text before the guest handles the device notification.
+// Prepend those transitions to the next batch, preserving their order and
+// letting the reader select its event clock before we timestamp them.
+void Kernel::keyboardOpened() {
+    auto &d = *device;
+    auto keys = std::exchange(d.openingKeys, std::nullopt);
+    if (keys && !keys->empty()) {
+        std::lock_guard guard(d.lock);
+        d.events.insert(d.events.begin(), keys->begin(), keys->end());
+        d.inputReady = true;
+    }
+}
+
 // Each evdev open has its own stream. A dup or a transferred FD retains that stream.
 void Kernel::deliverInput() {
     auto &d = *device;
@@ -110,6 +124,8 @@ void Kernel::deliverInput() {
         auto path = "/sys/devices/virtual/input/input" + id;
         auto event = path + "/event" + id + "/uevent";
         if (attached) {
+            if (index == 2)
+                d.openingKeys.emplace();
             fs.inputDevice(index);
             fs.emitUevent(path + "/uevent", "add");
             fs.emitUevent(event, "add");
@@ -122,6 +138,8 @@ void Kernel::deliverInput() {
         for (auto &weak : inputs)
             if (auto input = weak.lock(); input && input->index == index)
                 input->disconnected = true;
+        if (index == 2)
+            d.openingKeys.reset();
         if (index == 3)
             d.wheelX = d.wheelY = 0;
         for (int k = 1; k < (int)d.pressed.size(); ++k)
@@ -147,6 +165,10 @@ void Kernel::deliverInput() {
         if ((index == 2 && !fs.nodes.contains("/dev/input/event2")) ||
             (index == 3 && !fs.nodes.contains("/dev/input/event3")))
             continue;
+        if (index == 2 && d.openingKeys) {
+            d.openingKeys->push_back(item);
+            continue;
+        }
         bool start = false;
         int horizontal = 0, vertical = 0;
         if (item.kind == Input::Key) {
@@ -243,6 +265,8 @@ s64 Process::inputCall(Descriptor &d) {
     if (stream.disconnected)
         return -19;
     if (x[8] == 63) {
+        if (d.flags & 1)
+            return -9;
         auto &q = stream.queue;
         constexpr auto size = sizeof(InputStream::Event);
         if (x[2] < size)

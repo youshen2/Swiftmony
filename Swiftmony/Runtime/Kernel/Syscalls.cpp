@@ -150,6 +150,8 @@ s64 Process::filesCall() {
             kernel->inputs.push_back(d->input);
         }
         auto result = addFile(d, flags);
+        if (result >= 0 && d->input && d->input->index == 2 && !(flags & 1))
+            kernel->keyboardOpened();
         if (result >= 0 && d->file.path.ends_with(".hap") && group->name == "foundation" &&
             S_ISREG(d->file.mode))
             kernel->packagesOpened.insert(d->file.path);
