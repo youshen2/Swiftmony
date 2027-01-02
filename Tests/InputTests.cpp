@@ -33,8 +33,10 @@ static void contacts(const char *firmware) {
     auto tick = g.kernel.interactionUntil - 1;
     p.backgroundUntil = tick + 100;
     assert(p.deferForInput(tick) && !p.deferForInput(tick + 1));
+    auto normal = p.quantum();
     p.group->clientUntil = p.now() + 1;
     assert(!p.deferForInput(tick));
+    assert(p.quantum() == normal * (g.kernel.nativeBlocks.enabled() ? 4 : 1));
     p.group->clientUntil = 0;
     auto first = slots();
     assert(first[0] >= 0 && first[1] == -1 && first[3] >= 0 && first[0] != first[3]);
