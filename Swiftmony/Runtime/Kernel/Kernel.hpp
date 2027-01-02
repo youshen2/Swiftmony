@@ -127,11 +127,12 @@ struct Kernel {
     std::vector<std::weak_ptr<FileNotifications>> watchers;
     u32 renameCookie = 0;
     u64 interactionUntil = 0, interactionElapsed = 0, animationUntil = 0;
-    // Interpreted swipes can outlast both the input and guest time windows.
-    // Keep the same host limit so an ongoing animation cannot starve services.
+    // Interpreted animations can still be moving when the launch boost
+    // expires. A frame renews their short window, with a hard cap from input.
     bool interacting(u64 tick) const {
-        return tick < interactionUntil || (tick < interactionUntil + 4'000'000'000 &&
-                                           (elapsed < interactionElapsed || tick < animationUntil));
+        return tick < interactionUntil ||
+               (elapsed < interactionElapsed && tick < interactionUntil + 4'000'000'000) ||
+               (tick < animationUntil && tick < interactionUntil + 12'000'000'000);
     }
     void deliverInput();
     void keyboardOpened();
