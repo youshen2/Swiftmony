@@ -40,6 +40,7 @@ typedef struct JitEnv {
     u64 tmp_spill[4];
     u32 (*enter)(struct JitEnv *, const u8 *); /* SVC word or zero */
     const u8 *call_rx;
+    const u8 *memory_rx[4];
     const u8 *save_pc_rx;
     const u8 *epilogue_rx;
     const u8 *svc_rx;

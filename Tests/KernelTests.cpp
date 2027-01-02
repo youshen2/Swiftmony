@@ -261,6 +261,7 @@ static void chainedPages(const char *firmware) {
     p.vm->install(alias, {alias + pageSize, Read | Execute, false, image, 0, "/system/test"});
     constexpr u64 edge = Guest::buffer + 2 * pageSize - 8;
     for (int reg : {1, 2}) {
+        auto before = p.cpu.icount;
         p.cpu.pc = alias + 64;
         p.cpu.x[1] = Guest::buffer;
         p.cpu.x[reg] = edge;
@@ -273,6 +274,7 @@ static void chainedPages(const char *firmware) {
         } catch (const std::runtime_error &) {
             assert(p.exception == EC_DABORT_LOWER + 1 && p.faultAddress == edge);
             assert(p.cpu.cur_insn_pc == alias + 64 + reg * 4);
+            assert(p.cpu.icount == before + reg + 1);
             assert(p.cpu.nzcv == 0x60000000);
             if (reg == 1)
                 assert(p.cpu.x[3] == 99 && p.cpu.x[5] == 99);

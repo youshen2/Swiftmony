@@ -484,6 +484,46 @@ static void exit_plain(BE *be, u32 icnt) {
 
 static void emit_chain(Emit *e, int return_target);
 
+static u32 enc_ubfm(int sf, unsigned rd, unsigned rn, unsigned immr, unsigned imms);
+
+/* Memory sites pass the descriptor, instruction index in this page and
+ * retirement count in w4. Only the shared thunk needs the helper ABI.
+ * The fault path adds the prefix count to the helper's one instruction. */
+static void emit_helper(Emit *e, JitEnv *env, int op) {
+    if (op) {
+        unsigned arg = op == IRO_ST ? 3 : 2;
+        unsigned off = op == IRO_LD ? offsetof(JitEnv, helper_ld)
+                     : op == IRO_ST ? offsetof(JitEnv, helper_st)
+                     : op == IRO_LDV ? offsetof(JitEnv, helper_ldv)
+                                     : offsetof(JitEnv, helper_stv);
+        ei(e, enc_ldstp64(0, 0, 30, 4, 31, 96));
+        ei(e, enc_mov(1, 0, 28));
+        ei(e, enc_ubfm(0, arg, 4, 16, 25));
+        ei(e, enc_addr(arg, REG_PAGE, arg) | (2u << 10));
+        ei(e, enc_ubfm(0, arg + 1, 4, 0, 15));
+        ei(e, enc_ldr(3, 16, 27, off));
+    } else {
+        ei(e, enc_str(3, 30, 31, 96));
+    }
+    ei(e, enc_str(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
+    store_args(e);
+    ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
+    ei(e, enc_blr(16));
+    load_tables(e);
+    load_args(e);
+    ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
+    if (op) {
+        ei(e, enc_ldstp64(1, 0, 30, 17, 31, 96));
+        u8 *ok = cbz_fwd(e, 0, 0);
+        ei(e, enc_addr(REG_COUNT, REG_COUNT, 17) | (1u << 22) | (26u << 10)); /* LSR #26 */
+        b_to(e, env->epilogue_rx);
+        fwd_here(e, ok);
+    } else {
+        ei(e, enc_ldr(3, 30, 31, 96));
+    }
+    ei(e, 0xD65F03C0u);
+}
+
 void be_emit_thunks(Emit *e, JitEnv *env) {
     /* Generated code uses callee-saved x19-x28; the thunk must save
      * every register generated code can touch (x86 pushes its whole pool
@@ -527,16 +567,11 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
     ei(e, enc_ldstp64(1, 2, 29, 30, 31, 112));     /* ldp x29,x30,[sp],#112   */
     ei(e, 0xD65F03C0u);                           /* ret (w0 = exit id)     */
     env->call_rx = e->rx;
-    ei(e, enc_str(3, 30, 31, 96));
-    ei(e, enc_str(3, REG_TARGETS, 27, offsetof(JitEnv, targets)));
-    store_args(e);
-    ei(e, enc_str(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
-    ei(e, enc_blr(16));
-    load_tables(e);
-    load_args(e);
-    ei(e, enc_ldr(3, REG_COUNT, 28, (unsigned)OFF_ICOUNT));
-    ei(e, enc_ldr(3, 30, 31, 96));
-    ei(e, 0xD65F03C0u);                           /* ret to generated code */
+    emit_helper(e, env, 0);
+    for (int op = IRO_LD; op <= IRO_STV; ++op) {
+        env->memory_rx[op - IRO_LD] = e->rx;
+        emit_helper(e, env, op);
+    }
 }
 
 /* ---- block body ---- */
@@ -821,26 +856,12 @@ static void emit_deferred_exit(BE *be, const DeferredExit *m) {
             if (i) ei(e, enc_ldr(3, 1, 27, FUSE_VA_SLOT));
             if (d) enc_addsub_imm(e, 0, 1, 1, d);
         }
-        ei(e, enc_mov(1, 0, 28));                 /* x0 = CPU* */
-        unsigned arg, hoff;
-        if (o->op == IRO_ST) {
-            ld_home(be, 2, o->b);                 /* homes are current */
-            arg = 3;
-            hoff = (unsigned)offsetof(JitEnv, helper_st);
-        } else {
-            arg = 2;
-            hoff = o->op == IRO_LD ? (unsigned)offsetof(JitEnv, helper_ld)
-                 : o->op == IRO_LDV ? (unsigned)offsetof(JitEnv, helper_ldv)
-                                    : (unsigned)offsetof(JitEnv, helper_stv);
-        }
-        guest_address(be, arg, o->imm2pc);
-        ei(e, enc_movz(0, arg + 1, o->aux & 0xffff, 0));
-        if (o->aux >> 16) ei(e, enc_movk(0, arg + 1, o->aux >> 16, 1));
-        ei(e, enc_ldr(3, 16, 27, hoff));
-        call_helper(be);
-        u8 *ok = cbz_fwd(e, 0, 0);
-        exit_plain(be, o->icnt);
-        fwd_here(e, ok);
+        if (o->op == IRO_ST) ld_home(be, 2, o->b);
+        _Static_assert(JIT_MAX_BLOCK_INSNS <= 63 && GUEST_PAGE_SIZE == 4096, "memory call encoding");
+        u32 resume = ((o->imm2pc & 4095) >> 2) | (o->icnt << 10);
+        ei(e, enc_movz(0, 4, o->aux, 0));
+        ei(e, enc_movk(0, 4, resume, 1));
+        ei(e, enc_b(be->env->memory_rx[o->op - IRO_LD] - e->rx) | 0x80000000u);
         if (o->aux & MDESC_PAIRBIT) ++i;
     }
     slow_reload_clobbered(be);
