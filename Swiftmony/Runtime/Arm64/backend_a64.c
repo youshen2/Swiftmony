@@ -963,7 +963,7 @@ int be_vop_ok(unsigned vclass, u32 insn) {
         case VC_CVTIF: case VC_CVTFI: case VC_FCVT:
         case VC_S3S: case VC_SSHIFTI:
             return 1;
-        case VC_FCVTH:                           /* half<->s/d converts: base ISA */
+        case VC_PRECISION:                       /* precision converts: base ISA */
             return 1;
         case VC_FCMP: case VC_FCCMP: case VC_FCSEL: case VC_FMOVI:
             /* half forms use FEAT_FP16 instructions (native replay); s/d base. */
@@ -1366,8 +1366,8 @@ static void emit_vop(BE *be, const IROp *o) {
             vop_nan_tail_sc(be, o, rd, ft, NULL);
             break;
         }
-        case VC_FCVTH: {
-            /* FP16 precision converts (scalar FCVT h<->s/d, vector FCVTL/
+        case VC_PRECISION: {
+            /* Precision converts (scalar FCVT h<->s/d, vector FCVTL/
              * FCVTN); self-counting, NaN-gated. The interpreter's portable
              * narrow routine canonicalizes NaN payloads where native fcvt
              * preserves them, so a NaN operand re-runs in the interpreter:
@@ -1393,10 +1393,10 @@ static void emit_vop(BE *be, const IROp *o) {
                 int widen = (opc == 0x17);               /* FCVTL(2) */
                 if (!widen && Q) vop_src(be, 2, rd);     /* FCVTN2 keeps low 64 */
                 ei(e, w);                                /* v2 = fcvtl/fcvtn */
-                unsigned creg = widen ? 2u : 0u;         /* both are .4s (128b) */
-                /* fcmeq v16.4s, creg, creg : NaN lanes -> 0, then AND both
-                 * 64-bit halves and test against all-ones. */
-                ei(e, 0x0E20E400u | (1u << 30) | (creg << 16) | (creg << 5) | 16);
+                unsigned creg = widen ? 2u : 0u;
+                /* Check the wide side (.4s or .2d). FCMEQ sets NaN lanes
+                 * to zero, so both 64-bit halves must be all ones. */
+                ei(e, 0x4E20E400u | (insn & (1u << 22)) | (creg << 16) | (creg << 5) | 16);
                 ei(e, 0x9E660000u | (16u << 5) | 16);    /* fmov x16, d16 */
                 ei(e, 0x9EAE0000u | (16u << 5) | 17);    /* fmov x17, v16.d[1] */
                 ei(e, 0x8A110210u);                      /* and x16, x16, x17 */

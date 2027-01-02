@@ -183,7 +183,9 @@ static void vectorScan(const char *firmware) {
                   0x5e282887, 0x5e0660a7, 0x4e2848e4, 0x4e286884, 0x4e285880, 0x4e287802,
                   0x6e75b6b9, 0x2ea4473b, 0x6e25743a, 0x6e6304e9, 0x6e7a2c2a,
                   // LD4 and ST4 interleave bytes, then LD1 replaces one 32-bit lane.
-                  0x0cdf01c8, 0x0c9f01e8, 0x4dc481c8};
+                  0x0cdf01c8, 0x0c9f01e8, 0x4dc481c8,
+                  // FCVTL, FCVTN, then scalar and vector fixed point with six fractional bits.
+                  0x0e617a9c, 0x0e616b9d, 0x1e18eba9, 0x0f3affbe, 0x0f3ae7df};
     pd_fill(&e, code[8]);
     assert(e.op == PD_LD1R);
     u8 data[44];
@@ -208,6 +210,7 @@ static void vectorScan(const char *firmware) {
     p.cpu.v[18].d[1] = 0x0204050801020408;
     // SQRDMULH of two minimum signed halfwords saturates and sets FPSR.QC.
     p.cpu.v[21].h[0] = 0x8000;
+    p.cpu.v[20].d[0] = 0xbf80000040100000; // 2.25, -1.0
     CPU expected = p.cpu;
     // The second visit can enter a native block. Check both against the
     // single-instruction decoder with the previous results as inputs.
@@ -224,6 +227,7 @@ static void vectorScan(const char *firmware) {
         assert(!memcmp(p.cpu.v, expected.v, sizeof expected.v));
         assert(p.cpu.fpsr == (8 | (1u << 27)));
         assert(p.cpu.x[15] == Guest::buffer + 288);
+        assert(p.cpu.x[9] == 144 && p.cpu.v[31].d[0] == p.cpu.v[20].d[0]);
         assert(!memcmp(p.pointer(Guest::buffer + 256, Read), data + 8, 32));
     }
 }

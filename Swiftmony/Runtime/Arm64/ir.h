@@ -216,8 +216,8 @@ enum {
                              * (0x07), CMTST/CMEQ(0x11) */
     VC_SSHIFTI,             /* AdvSIMD scalar shift-imm, D-form (immh<3>):
                              * SHL(0x0a U0), S/USHR(0x00), S/USRA(0x02) */
-    VC_FCVTH,               /* FP16 precision converts: scalar FCVT h<->s/d,
-                             * vector FCVTL/FCVTN h<->s. F16C/FEAT_FP16-gated,
+    VC_PRECISION,               /* scalar FCVT h<->s/d and vector
+                             * FCVTL/FCVTN h<->s or s<->d,
                              * source/result NaN-gated (self-counting). */
     VC_H1,                  /* scalar half 1-source: FMOV/FABS/FNEG/FSQRT.
                              * FMOV is a bit copy; FABS/FNEG/FSQRT round-trip
@@ -305,7 +305,7 @@ static inline int vop_fpcr_sensitive(unsigned vclass) {
         case VC_FELEM: case VC_FSELEM: case VC_FSMISC: case VC_VMISCF:
         case VC_FRINTS: case VC_F1: case VC_F2: case VC_F3:
         case VC_FCMP: case VC_FCCMP: case VC_CVTFI: case VC_FCVT: case VC_LANECVT:
-        case VC_FCVTH: case VC_H1: case VC_H2: case VC_H3:
+        case VC_PRECISION: case VC_H1: case VC_H2: case VC_H3:
         case VC_VH3: case VC_VHCM: case VC_VH2M: case VC_VHMULX:
         case VC_VHEST: case VC_VH3X:
             return 1;
@@ -361,7 +361,7 @@ static inline int vop_fpcr_blocked(unsigned vclass, unsigned fpmode) {
  * their own copy — they have to agree or icount drifts. */
 static inline int vop_self_counted(unsigned vclass, u32 insn) {
     switch (vclass) {
-        case VC_F2: case VC_F3: case VC_VF3S: case VC_FCVTH:
+        case VC_F2: case VC_F3: case VC_VF3S: case VC_PRECISION:
         case VC_H1: case VC_H2: case VC_H3: case VC_VH3: case VC_VH2M:
         case VC_VHMULX: case VC_VHEST:
         case VC_VMISCF: case VC_FRINTS: case VC_FX3: case VC_FS3:

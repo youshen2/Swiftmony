@@ -464,9 +464,9 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
             case 0x33:                           /* SHLL / SHLL2 */
                 if (size <= 2) vclass = VC_2MISC;
                 break;
-            case 0x16:                           /* FCVTN: 4s -> 4h (narrow) */
-            case 0x17:                           /* FCVTL: 4h -> 4s (widen) */
-                if (size == 0) vclass = VC_FCVTH; /* half form only (F16C) */
+            case 0x16:                           /* FCVTN(2): S->H or D->S */
+            case 0x17:                           /* FCVTL(2): H->S or S->D */
+                if (size < 2) vclass = VC_PRECISION;
                 break;
             default:
                 break;
@@ -550,7 +550,12 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
         /* shift immediate (28:23 = 011110, bit10 = 1, immh != 0) */
         unsigned U = (insn >> 29) & 1, opc = (insn >> 11) & 0x1f;
         unsigned immh = (insn >> 19) & 0xf;
-        if ((immh <= 7 || (insn & (1u << 30))) &&
+        /* Scaling S lanes by a power of two is exact in the interpreter's
+         * double intermediate. D->fixed can overflow that intermediate. */
+        if ((immh >= 4 && immh <= 7 && (opc == 0x1f || opc == 0x1c)) ||
+            (immh >= 8 && (insn & (1u << 30)) && opc == 0x1c))
+            vclass = VC_LANECVT;
+        else if ((immh <= 7 || (insn & (1u << 30))) &&
             ((opc == 0x0a && !U) || opc == 0 || opc == 2 || opc == 4 || opc == 6))
             vclass = VC_SHIFTI;
         else if (((opc == 0x10 || opc == 0x11) && !U && immh <= 7) || /* [R]SHRN */
@@ -590,8 +595,17 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
     } else if ((insn & 0x7F000000u) == 0x1E000000u) {
         /* scalar FP */
         unsigned ftype = (insn >> 22) & 3, o2 = (insn >> 10) & 3;
-        if (((insn >> 24) & 0x1f) == 0x1e && ((insn >> 21) & 1) == 1 &&
-            ((insn >> 10) & 0x3f) == 0) {
+        if (!(insn & (1u << 21)) && ftype <= 1 && (insn >> 31 || (insn & (1u << 15)))) {
+            /* Fixed-point converts. A W register permits at most 32 fraction bits. */
+            unsigned op = (insn >> 16) & 31;
+            if ((op == 2 || op == 3) && rn != 31) {
+                vclass = VC_CVTIF;
+                gsrc = rx(rn);
+            } else if ((op == 0x18 || op == 0x19) && ftype == 0) {
+                vclass = VC_CVTFI;
+                gdst = rx(rd);
+            }
+        } else if (((insn >> 21) & 1) && ((insn >> 10) & 0x3f) == 0) {
             /* FP<->integer: FMOV bit moves, SCVTF/UCVTF, FCVT to GPR */
             unsigned sf = insn >> 31, rmode = (insn >> 19) & 3;
             unsigned opcode = (insn >> 16) & 7;
@@ -637,7 +651,7 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
                          (opc == 0x5 && ftype == 0))
                     vclass = VC_FCVT;            /* FCVT S<->D (plain casts) */
                 else if (opc == 0x7)
-                    vclass = VC_FCVTH;           /* FCVT Hd, Sn/Dn (narrow) */
+                    vclass = VC_PRECISION;           /* FCVT Hd, Sn/Dn (narrow) */
                 else if (opc >= 0x8 && opc <= 0xf && opc != 0xd)
                     vclass = VC_FRINTS;          /* FRINT N/P/M/Z/A/X/I */
             } else if (o2 == 2) {                            /* 2-source */
@@ -672,7 +686,7 @@ static int fe_fpsimd(IRBlock *ir, u32 insn, u64 pc) {
                 unsigned opc = (insn >> 15) & 0x3f;
                 if (opc <= 0x3) vclass = VC_H1;  /* FMOV/FABS/FNEG/FSQRT */
                 else if (opc == 0x4 || opc == 0x5)
-                    vclass = VC_FCVTH;           /* FCVT Sd/Dd, Hn (widen) */
+                    vclass = VC_PRECISION;           /* FCVT Sd/Dd, Hn (widen) */
                 else if (opc >= 0x8 && opc <= 0xf && opc != 0xd)
                     vclass = VC_FRINTS;          /* half FRINT (FEAT_FP16) */
             } else if (o2 == 2) {                            /* 2-source */
