@@ -478,18 +478,28 @@ void pd_fill(PDEnt *e, u32 insn) {
         case 0x4: case 0x6: case 0xc: case 0xe: fill_ldst(e, insn); break;
         case 0x5: case 0xd: fill_dp_reg(e, insn); break;
 #ifdef SM_NEON_SHA2
-        // Use the corresponding hardware instructions for the digest loops
-        // in the guest's package verifier. All operands are guest vectors.
+        // The guest C library scans strings with byte comparisons, masking
+        // and pairwise sums. Decode the full vector shape and lane width.
         case 0x7: case 0xf:
             switch (insn & 0xffe0fc00u) {
+                case 0x4e201c00: e->op = PD_AND16B; break;
+                case 0x6e208c00: e->op = PD_CMEQ16B; break;
+                case 0x4e20bc00: e->op = PD_ADDP16B; break;
+                case 0x6ee01c00: e->op = PD_BIF16B; break;
                 case 0x5e004000: e->op = PD_SHA256H; break;
                 case 0x5e005000: e->op = PD_SHA256H2; break;
                 case 0x5e006000: e->op = PD_SHA256SU1; break;
                 case 0x4ea08400: e->op = PD_ADD4S; break;
                 case 0x4ea01c00: e->op = PD_ORR16B; break;
                 default:
-                    if ((insn & 0xfffffc00u) == 0x5e282800) e->op = PD_SHA256SU0;
-                    if ((insn & 0xfffffc00u) == 0x6e200800) e->op = PD_REV32;
+                    switch (insn & 0xfffffc00u) {
+                        case 0x4e209800: e->op = PD_CMEQZ16B; break;
+                        case 0x4e010c00: e->op = PD_DUP16B; break;
+                        case 0x4e040c00: e->op = PD_DUP4S; break;
+                        case 0x4e083c00: e->op = PD_UMOVD; break;
+                        case 0x5e282800: e->op = PD_SHA256SU0; break;
+                        case 0x6e200800: e->op = PD_REV32; break;
+                    }
             }
             break;
 #endif
@@ -846,6 +856,14 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_SHA256SU1] = &&L_SHA256SU1,
         [PD_ADD4S] = &&L_ADD4S,
         [PD_ORR16B] = &&L_ORR16B,
+        [PD_AND16B] = &&L_AND16B,
+        [PD_CMEQ16B] = &&L_CMEQ16B,
+        [PD_ADDP16B] = &&L_ADDP16B,
+        [PD_BIF16B] = &&L_BIF16B,
+        [PD_CMEQZ16B] = &&L_CMEQZ16B,
+        [PD_DUP16B] = &&L_DUP16B,
+        [PD_DUP4S] = &&L_DUP4S,
+        [PD_UMOVD] = &&L_UMOVD,
         [PD_REV32] = &&L_REV32,
 #endif
     };
@@ -935,6 +953,24 @@ L_ORR16B:
     vst1q_u32(c->v[e->rd].s, vorrq_u32(VEC(rn), VEC(rm))); NEXT;
 L_REV32:
     vst1q_u8(c->v[e->rd].b, vrev32q_u8(vld1q_u8(c->v[e->rn].b))); NEXT;
+#define BYTES(reg) vld1q_u8(c->v[e->reg].b)
+L_AND16B:
+    vst1q_u8(c->v[e->rd].b, vandq_u8(BYTES(rn), BYTES(rm))); NEXT;
+L_CMEQ16B:
+    vst1q_u8(c->v[e->rd].b, vceqq_u8(BYTES(rn), BYTES(rm))); NEXT;
+L_ADDP16B:
+    vst1q_u8(c->v[e->rd].b, vpaddq_u8(BYTES(rn), BYTES(rm))); NEXT;
+L_BIF16B:
+    vst1q_u8(c->v[e->rd].b, vbslq_u8(BYTES(rm), BYTES(rd), BYTES(rn))); NEXT;
+L_CMEQZ16B:
+    vst1q_u8(c->v[e->rd].b, vceqzq_u8(BYTES(rn))); NEXT;
+L_DUP16B:
+    vst1q_u8(c->v[e->rd].b, vdupq_n_u8((u8)reg_x(c, e->rn))); NEXT;
+L_DUP4S:
+    vst1q_u32(c->v[e->rd].s, vdupq_n_u32((u32)reg_x(c, e->rn))); NEXT;
+L_UMOVD:
+    set_x(c, e->rd, c->v[e->rn].d[0]); NEXT;
+#undef BYTES
 #undef VEC
 #endif
 

@@ -157,6 +157,27 @@ static void threadFlags(const char *firmware) {
     assert(other.cpu.x[9] == 0 && p.cpu.x[9] == 1);
 }
 
+static void vectorScan(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    // DUP, CMEQ (register and zero), BIF, AND, ADDP and UMOV from a byte scan.
+    u32 code[] = {0x4e010c20, 0x4e040c90, 0x6e208c25, 0x4e209844,
+                  0x6ee71ca3, 0x4e301c71, 0x4e32be31, 0x4e083e25};
+    p.cpu.pc = 0x20000;
+    p.cpu.x[1] = 0x41;
+    p.cpu.x[4] = 0x40100401;
+    p.cpu.v[1].d[0] = 0x4142004144410041;
+    p.cpu.v[2].d[1] = 0x0100000000000020;
+    p.cpu.v[7].d[0] = 0xff00ff00ff00ff00;
+    p.cpu.v[18].d[1] = 0x0204050801020408;
+    CPU expected = p.cpu;
+    for (auto word : code)
+        exec_a64(&expected, word);
+    pd_run(&p.cpu, g.kernel.decoded.get(), reinterpret_cast<const u8 *>(code), &p.exception,
+           std::size(code), p.vm->dtlb(), nullptr, false);
+    assert(!p.exception && p.cpu.x[5] == expected.x[5] && !memcmp(p.cpu.v, expected.v, sizeof expected.v));
+}
+
 static void interpreterState(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -809,6 +830,7 @@ int main(int argc, char **argv) {
     mappedResize(argv[1]);
     fusedFlags();
     threadFlags(argv[1]);
+    vectorScan(argv[1]);
     interpreterState(argv[1]);
     executableImages(argv[1]);
     chainedPages(argv[1]);
