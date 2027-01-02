@@ -582,12 +582,17 @@ void be_emit_thunks(Emit *e, JitEnv *env) {
 
 /* ---- block body ---- */
 
+/* Only for operand fields that name XZR/WZR rather than SP. */
+static int ra_use_zr(BE *be, int v) {
+    return v == VREG_ZERO ? 31 : ra_use(be, v);
+}
+
 /* add/sub/logical shifted-register family, sf per w:
  *   op base | Rm<<16 | Rn<<5 | Rd */
 static void alu3(BE *be, int w, u32 base, int d, int a, int b_) {
-    int ha = ra_use(be, a);
-    int hb = ra_use(be, b_);
-    int hd = ra_def(be, d);
+    int ha = ra_use_zr(be, a);
+    int hb = ra_use_zr(be, b_);
+    int hd = d == VREG_ZERO ? 31 : ra_def(be, d);
     ei(be->e, ((u32)w << 31) | base | ((u32)hb << 16) | ((u32)ha << 5) |
               (u32)hd);
 }
@@ -731,11 +736,6 @@ static unsigned access_op(const IROp *o) {
     return MDESC_IS64(o->aux) ? 2 : 3;
 }
 
-/* STR and STP interpret register 31 in the data field as XZR/WZR. */
-static int store_source(BE *be, int v) {
-    return v == VREG_ZERO ? 31 : ra_use(be, v);
-}
-
 /* SIMD B,H,S,D,Q use the integer size bits, with a separate Q bit. */
 static u32 vector_access(unsigned szl) {
     return 0x04000000u | (szl == 4 ? 0x00800000u : 0);
@@ -759,7 +759,7 @@ static void emit_mem(BE *be, const IRBlock *ir, int i) {
 
     materialize_flags(be);                        /* the slow path can call C */
     int hb = -1;
-    if (o->op == IRO_ST) hb = store_source(be, o->b);
+    if (o->op == IRO_ST) hb = ra_use_zr(be, o->b);
     int ha = ra_use(be, o->a);                    /* base */
 
     unsigned va = data_address(e, ha, (s64)o->imm);
@@ -810,7 +810,7 @@ static void emit_mem_run(BE *be, const IRBlock *ir, int i, int k) {
             regs[t] = p->op == IRO_STV ? vra_use(be, vn) : vra_map(be, vn);
         } else if (p->op == IRO_ST) {
             write = 1;
-            regs[t] = store_source(be, p->b);
+            regs[t] = ra_use_zr(be, p->b);
         } else {
             regs[t] = p->dst == VREG_ZERO ? -1 : ra_map_clean(be, p->dst);
         }
@@ -2008,7 +2008,7 @@ static void emit_stack(BE *be, const IROp *o) {
         int hv = load ? vra_def(be, vn) : vra_use(be, vn);
         op = enc_ldst0(szl & 3, load, hv, addr) | vector_access(szl);
     } else {
-        int rt = o->op == IRO_LD ? ra_def(be, o->dst) : store_source(be, o->b);
+        int rt = o->op == IRO_LD ? ra_def(be, o->dst) : ra_use_zr(be, o->b);
         op = enc_ldst0(szl, access_op(o), rt, addr);
     }
     ei(e, op | ((d >> szl) << 10));
@@ -2167,7 +2167,7 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
             int sub = (o->op == IRO_SUBI || o->op == IRO_SUBIS);
             u64 imm = w ? o->imm : (u32)o->imm;
             int ha = ra_use(be, o->a);
-            int hd = ra_def(be, o->dst);
+            int hd = S && o->dst == VREG_ZERO ? 31 : ra_def(be, o->dst);
             u32 base = sub ? (S ? 0x71000000u : 0x51000000u)
                            : (S ? 0x31000000u : 0x11000000u);
             if ((imm & ~0xfffULL) == 0) {
@@ -2252,7 +2252,7 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
         case IRO_MADD: case IRO_MSUB: {
             int ha = ra_use(be, o->a);
             int hb = ra_use(be, o->b);
-            int hr = (o->cc == VREG_ZERO) ? 31 : ra_use(be, o->cc);
+            int hr = ra_use_zr(be, o->cc);
             int hd = ra_def(be, o->dst);
             ei(e, ((u32)w << 31) | 0x1B000000u |
                   (o->op == IRO_MSUB ? 0x8000u : 0) | ((u32)hb << 16) |
@@ -2262,7 +2262,7 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
         case IRO_SMADDL: case IRO_SMSUBL: case IRO_UMADDL: case IRO_UMSUBL: {
             int ha = ra_use(be, o->a);
             int hb = ra_use(be, o->b);
-            int hr = (o->cc == VREG_ZERO) ? 31 : ra_use(be, o->cc);
+            int hr = ra_use_zr(be, o->cc);
             int hd = ra_def(be, o->dst);
             u32 base = (o->op == IRO_SMADDL || o->op == IRO_SMSUBL)
                            ? 0x9B200000u : 0x9BA00000u;
@@ -2318,10 +2318,8 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
 
         case IRO_CSEL: case IRO_CSINC: case IRO_CSINV: case IRO_CSNEG: {
             flags_to_host(be);
-            int ha = (o->a == VREG_ZERO) ? -1 : ra_use(be, o->a);
-            int hb = (o->b == VREG_ZERO) ? -1 : ra_use(be, o->b);
-            if (ha < 0) { ei(e, enc_movz(1, 16, 0, 0)); ha = 16; }
-            if (hb < 0) { ei(e, enc_movz(1, 17, 0, 0)); hb = 17; }
+            int ha = ra_use_zr(be, o->a);
+            int hb = ra_use_zr(be, o->b);
             int hd = ra_def(be, o->dst);
             u32 base = o->op == IRO_CSEL ? 0x1A800000u
                      : o->op == IRO_CSINC ? 0x1A800400u
@@ -2332,7 +2330,7 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
         }
         case IRO_CCMPR: case IRO_CCMNR: case IRO_CCMPI: case IRO_CCMNI: {
             flags_to_host(be);
-            int ha = ra_use(be, o->a);
+            int ha = ra_use_zr(be, o->a);
             int is_imm = (o->op == IRO_CCMPI || o->op == IRO_CCMNI);
             int is_cmn = (o->op == IRO_CCMNR || o->op == IRO_CCMNI);
             /* guest nzcv-else value: convert PS_* word to the imm4 */
@@ -2345,7 +2343,7 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
                       ((u32)(o->imm & 31) << 16) |
                       ((u32)(o->cc & 15) << 12) | ((u32)ha << 5) | nzcv4);
             } else {
-                int hb = ra_use(be, o->b);
+                int hb = ra_use_zr(be, o->b);
                 ei(e, ((u32)w << 31) | base | ((u32)hb << 16) |
                       ((u32)(o->cc & 15) << 12) | ((u32)ha << 5) | nzcv4);
             }
