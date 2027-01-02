@@ -280,7 +280,7 @@ static void chainedPages(const char *firmware) {
         assert(p.cpu.pc == pc + pageSize + sizeof second);
     }
     // Warm the back edge, then exit from each iteration of the native block.
-    for (unsigned n : {40u, 1u, 2u, 3u}) {
+    for (unsigned n : {40u, 1u, 2u, 3u, 4u, 5u}) {
         auto before = p.cpu.icount;
         p.cpu.pc = pc + 288;
         p.cpu.x[6] = 0;

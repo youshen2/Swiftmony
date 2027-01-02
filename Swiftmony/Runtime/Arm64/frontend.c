@@ -1724,10 +1724,10 @@ u32 jit_fe_block(const u8 *page, u64 pc, IRBlock *ir, PDEnt *cache,
         guest_n++;
         p += 4;
         if (r == FE_END) {
-            /* Keep short paths and up to three iterations of a small loop
+            /* Keep short paths and up to five iterations of a small loop
              * in one block. Every exit still retires its own branch. */
             IROp *branch = &ir->ops[first], *jump = &ir->ops[ir->n - 1];
-            if (jump->op != IRO_JMP || guest_n >= max_insns || guest_n >= 12 || guards == 2)
+            if (jump->op != IRO_JMP || guest_n >= max_insns || guest_n >= 24 || guards == 4)
                 break;
             u64 target = jump->imm;
             int conditional = branch->op >= IRO_BCOND && branch->op <= IRO_TBNZ;
