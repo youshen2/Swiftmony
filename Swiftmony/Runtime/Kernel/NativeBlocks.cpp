@@ -3,6 +3,7 @@
 // arm64emu-user src/jit/jit.c, Copyright 2026 Sylirre.
 #include "NativeBlocks.hpp"
 #if defined(__aarch64__) && !__has_feature(ptrauth_calls)
+#include <algorithm>
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -149,31 +150,42 @@ struct NativeBlocks::Cache {
     static constexpr size_t reach = (1 << 20) - reserve;
     Emit cold{};
     struct Page {
-        u64 identity = 0, ticket = 0;
+        u64 ticket = 0;
         // Offset zero belongs to the entry thunk and denotes a cold slot.
         std::array<u32, pageSize / 4> entries{};
     };
-    // Native code is page-relative. Keep two ways per image bucket and
-    // leave per-mapping execute permissions to the address space's ITLB.
-    struct Pair {
-        std::unique_ptr<Page> recent, other;
-        Page *find(u64 identity) {
-            if (recent && recent->identity == identity)
-                return recent.get();
-            if (!other || other->identity != identity)
-                return nullptr;
-            recent.swap(other);
-            return recent.get();
+    // Keep frequently used image pages together. Moving the slot never
+    // moves the table or the ticket referenced by a guest address space.
+    struct Bucket {
+        struct Slot {
+            u64 identity = 0;
+            std::unique_ptr<Page> page;
+        };
+        std::array<Slot, 8> slots;
+        Slot &promote(size_t i) {
+            auto slot = std::move(slots[i]);
+            std::move_backward(slots.begin(), slots.begin() + i, slots.begin() + i + 1);
+            slots.front() = std::move(slot);
+            return slots.front();
         }
-        Page &acquire() {
-            recent.swap(other);
-            if (!recent)
-                recent = std::make_unique<Page>();
-            return *recent;
+        Page *find(u64 identity) {
+            if (slots.front().identity == identity)
+                return slots.front().page.get();
+            for (size_t i = 1; i < slots.size(); ++i)
+                if (slots[i].identity == identity)
+                    return promote(i).page.get();
+            return nullptr;
+        }
+        Page &acquire(u64 identity) {
+            auto &slot = promote(slots.size() - 1);
+            slot.identity = identity;
+            if (!slot.page)
+                slot.page = std::make_unique<Page>();
+            return *slot.page;
         }
     };
-    static constexpr unsigned indexBits = 13;
-    std::array<Pair, 1u << indexBits> pages;
+    static constexpr unsigned indexBits = 11, sampleBits = 14;
+    std::array<Bucket, 1u << indexBits> pages;
     // Probe cold code without evicting a compiled page. These counters only
     // guide compilation. Only immutable image pages own native entries.
     struct Samples {
@@ -181,7 +193,7 @@ struct NativeBlocks::Cache {
         std::array<u8, pageSize / 4> heat{};
         BranchHistory history{};
     };
-    std::array<Samples, 2u << indexBits> samples{};
+    std::array<Samples, 1u << sampleBits> samples{};
     JitEnv env{};
     IRBlock ir{};
     u8 *memory, *start, *next;
@@ -251,12 +263,12 @@ struct NativeBlocks::Cache {
                      BranchHistory *&history, bool splitStack = false) {
         u64 base = down(pc);
         u64 hash = imagePage * 0x9e3779b97f4a7c15ULL;
-        auto &pair = pages[hash >> (64 - indexBits)];
-        auto *page = pair.find(imagePage);
+        auto &bucket = pages[hash >> (64 - indexBits)];
+        auto *page = bucket.find(imagePage);
         auto index = (pc - base) / 4;
         auto offset = page ? page->entries[index] : 0;
         if (!offset || splitStack) {
-            auto &sample = samples[hash >> (63 - indexBits)];
+            auto &sample = samples[hash >> (64 - sampleBits)];
             if (sample.hash != hash)
                 sample = {hash};
             history = &sample.history;
@@ -276,8 +288,8 @@ struct NativeBlocks::Cache {
                 return nullptr;
             heat = 0;
             if (!page) {
-                page = &pair.acquire();
-                *page = {imagePage, ++ticket};
+                page = &bucket.acquire(imagePage);
+                *page = {++ticket};
             }
             published[segment].push_back(&page->entries[index]);
             offset = u32(entry - memory);
