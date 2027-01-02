@@ -37,6 +37,7 @@ static void contacts(const char *firmware) {
     sm_device_contact(&g.device, 3, 0.75f, 0.4f, true);
     g.kernel.deliverInput();
     assert(poll() == 1 && poll() == 0);
+    assert(g.kernel.displayPriorityUntil && g.kernel.displayPriorityUntil < g.kernel.interactionUntil);
     auto tick = g.kernel.interactionUntil - 1;
     p.backgroundUntil = tick + 100;
     p.backgroundElapsed = g.kernel.elapsed + 1;

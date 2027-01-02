@@ -5,6 +5,10 @@
 #include "../Filesystem/SystemData.hpp"
 #include "../../../Drivers/GraphicsABI.hpp"
 #include <chrono>
+#include <memory>
+#include <pthread.h>
+#include <pthread/qos.h>
+#include <type_traits>
 #include <vector>
 
 Kernel::Kernel() {
@@ -206,6 +210,11 @@ void Kernel::reap() {
 // Every guest thread owns CPU state. The only scheduling boundaries are instruction
 // quanta, explicit yields and blocking system calls. No host fork or guest host-FD access.
 void Kernel::run(std::unique_ptr<Process> root) {
+    // The next displayed frame depends on this worker. Hold one override
+    // across a gesture and release it on timeout, cancellation or exception.
+    using Override = std::remove_pointer_t<pthread_override_t>;
+    std::unique_ptr<Override, decltype(&pthread_override_qos_class_end_np)> priority(
+        nullptr, pthread_override_qos_class_end_np);
     auto progress = root->running;
     auto output = root->output;
     tasks[1] = std::move(root);
@@ -239,6 +248,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
             nextStats = instructions + 4000000;
         }
         if (!progress(instructions)) {
+            priority.reset();
             if (!data)
                 throw std::runtime_error("已停止执行");
             if (device->state.account)
@@ -250,6 +260,10 @@ void Kernel::run(std::unique_ptr<Process> root) {
         u64 current = now(), next = std::min(current + 10000000, device->textDeadline());
         u64 wall = clock(0), nextWall = UINT64_MAX;
         u64 roundStart = clock_gettime_nsec_np(CLOCK_MONOTONIC), resume = UINT64_MAX;
+        if (roundStart >= displayPriorityUntil)
+            priority.reset();
+        else if (!priority)
+            priority.reset(pthread_override_qos_class_start_np(pthread_self(), QOS_CLASS_USER_INTERACTIVE, 0));
         Process *deferred = nullptr;
         for (size_t i = 0; i < round.size(); ++i) {
             auto &hint = waitHints[i];

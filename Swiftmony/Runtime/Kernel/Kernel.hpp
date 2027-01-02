@@ -126,6 +126,7 @@ struct Kernel {
     std::vector<std::weak_ptr<InputStream>> inputs;
     std::vector<std::weak_ptr<FileNotifications>> watchers;
     u32 renameCookie = 0;
+    u64 displayPriorityUntil = 0;
     u64 interactionUntil = 0, interactionElapsed = 0, animationUntil = 0, launchUntil = 0;
     // Interpreted animations can still be moving when the launch boost
     // expires. A frame renews their short window, with a hard cap from input.

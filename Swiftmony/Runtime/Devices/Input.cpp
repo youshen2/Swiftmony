@@ -259,7 +259,9 @@ void Kernel::deliverInput() {
                 contact.y = item.y;
             }
         }
-        interactionUntil = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 2'000'000'000;
+        auto tick = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        displayPriorityUntil = tick + 600'000'000;
+        interactionUntil = tick + 2'000'000'000;
         interactionElapsed = elapsed + 1'200'000'000;
         launchUntil = 0;
         for (auto &stream : inputs) {
