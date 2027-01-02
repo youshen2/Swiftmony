@@ -32,8 +32,8 @@ static inline void pd_svc(CPU *c, u32 word) {
     exception_take(c, EXC_SYNC, esr_make(EC_SVC64, (word >> 5) & 0xffff), 0, c->pc);
 }
 
-/* All guest tasks share a single 2 MiB table of 16-byte entries. */
-#define PD_BITS 17
+/* Share 1024 decoded code pages (16 MiB total) across guest tasks. */
+#define PD_BITS 20
 #define PD_SIZE (1u << PD_BITS)
 
 typedef struct {
