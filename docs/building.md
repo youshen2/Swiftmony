@@ -9,6 +9,8 @@ Use Xcode 27.3 on an Apple silicon Mac. The iOS deployment target is 17.0. The [
 3. Select a model to download its update or use **从文件导入** (Import from Files) to open a full HOTA ZIP. Use firmware you trust and are authorized to run. The installer checks partition data against the digests inside the package.
 4. Keep the app in the foreground through extraction and the first boot. Allow room for the ZIP, the extracted images and user data. For example, the Pura 70 Pro+ needs about 7.1 GB for the download and 8 GB for its images.
 
+Debug builds keep Swift unoptimized and compile the native runtime at `-O1`. The compiler can reorder statements and omit local variables. For instruction-by-instruction C or C++ debugging, set `GCC_OPTIMIZATION_LEVEL` to `0` for Debug.
+
 To build the simulator app from the project root, run
 
 ```sh
