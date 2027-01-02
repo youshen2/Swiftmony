@@ -1049,9 +1049,17 @@ static void controlGroups(const char *firmware) {
     g.kernel.elapsed += 3'000'000'000;
     assert(p.rendering() && g.kernel.interacting(4'000'000'000));
     assert(!g.kernel.interacting(5'000'000'000));
+    // Rewriting the same cpuset must not keep a dormant client boosted.
+    assert(p.writeControl(top + "/cgroup.procs", "0") == 1);
+    g.kernel.elapsed += 1'000'000'000;
+    assert(p.groupPath(root) == top && !p.rendering() && !thread.rendering());
+    p.group->clientUntil = p.now() + 1;
+    assert(p.rendering() && thread.rendering());
+    ++g.kernel.elapsed;
     assert(p.writeControl(root + "/cgroup.procs", "0") == 1);
     assert(thread.groupPath(root) == root && p.groupPath(root) == root);
     assert(!thread.rendering() && !p.rendering());
+    assert(p.writeControl(top + "/tasks", "0") == 1 && p.rendering());
 }
 
 static void threadQoS(const char *firmware) {

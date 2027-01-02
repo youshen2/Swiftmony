@@ -143,13 +143,16 @@ s64 Process::writeControl(const std::string &path, std::string input) {
             task.membership[g.root] = directory;
             if (g.controller == "cpuset") {
                 bool top = directory == g.root + "/top-app";
-                // A cold app can spend several guest seconds preparing its
-                // first frame. Use the full host window for this gesture.
-                // The next input resets both deadlines.
-                if (top && !task.topApp && task.pid == task.tid && kernel->interactionUntil &&
-                    !task.group->drivesUI())
-                    kernel->interactionElapsed = UINT64_MAX;
-                task.topApp = top;
+                // Widgets can stay in top-app long after a page transition.
+                // Boost startup once, then let active display clients renew
+                // their priority through RenderService transactions.
+                if (!top) {
+                    task.topAppUntil = 0;
+                } else if (!task.topAppUntil) {
+                    task.topAppUntil = task.now() + 4'000'000'000;
+                    if (task.pid == task.tid && kernel->interactionUntil && !task.group->drivesUI())
+                        kernel->interactionElapsed = UINT64_MAX;
+                }
             }
             if (g.controller == "freezer")
                 task.frozen = g.settings["freezer.state"] == "FROZEN";
