@@ -15,6 +15,7 @@
 #include <OpenGL/gl3.h>
 #include <OpenGL/gl3ext.h>
 #elif defined(SWIFTMONY_ANGLE)
+#import <Foundation/Foundation.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #else
@@ -74,9 +75,57 @@ struct ImportedImage {
 };
 struct ImageGroup {
     std::map<GLuint, ImportedImage> textures;
+#if defined(SWIFTMONY_ANGLE)
+    std::set<GLuint> binaryHints;
+#endif
     u64 frame = 1;
 };
 #if defined(SWIFTMONY_ANGLE)
+// ANGLE supplies 16-byte keys that include backend and program information.
+// Use bounded slots and match the whole key before returning an entry.
+using BlobSize = khronos_ssize_t;
+constexpr BlobSize keySize = 16, maxBlob = 32 << 10;
+NSURL *cacheSlot(const void *key) {
+    static NSURL *root = [] {
+        auto manager = NSFileManager.defaultManager;
+        auto caches = [manager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+        auto url = [caches URLByAppendingPathComponent:@"Swiftmony-ANGLE" isDirectory:YES];
+        return [manager createDirectoryAtURL:url withIntermediateDirectories:YES attributes:nil error:nil] ?
+               url : (NSURL *)nil;
+    }();
+    u16 slot;
+    memcpy(&slot, key, sizeof slot);
+    return [root URLByAppendingPathComponent:[NSString stringWithFormat:@"%03x", unsigned(slot & 4095)]];
+}
+
+void saveBlob(const void *key, BlobSize length, const void *data, BlobSize size) {
+    if (length != keySize || size <= 0 || size > maxBlob)
+        return;
+    @autoreleasepool {
+        auto url = cacheSlot(key);
+        if (!url)
+            return;
+        auto entry = [NSMutableData dataWithBytes:key length:keySize];
+        [entry appendBytes:data length:(NSUInteger)size];
+        [entry writeToURL:url atomically:YES];
+    }
+}
+
+BlobSize readBlob(const void *key, BlobSize length, void *data, BlobSize capacity) {
+    if (length != keySize)
+        return 0;
+    @autoreleasepool {
+        auto url = cacheSlot(key);
+        NSData *entry = url ? [NSData dataWithContentsOfURL:url] : nil;
+        auto size = (BlobSize)entry.length - keySize;
+        if (size <= 0 || size > maxBlob || memcmp(key, entry.bytes, keySize))
+            return 0;
+        if (capacity >= size && data)
+            memcpy(data, (const u8 *)entry.bytes + keySize, (size_t)size);
+        return size;
+    }
+}
+
 // The simulator's GLES implementation uses a software rasterizer. ANGLE
 // exposes the same GLES 3 commands on a shared Metal display.
 struct MetalDisplay {
@@ -90,6 +139,12 @@ struct MetalDisplay {
         if (!d || !eglInitialize(d, nullptr, nullptr))
             return;
         handle = d;
+        auto extensions = eglQueryString(d, EGL_EXTENSIONS);
+        if (extensions && strstr(extensions, "EGL_ANDROID_blob_cache")) {
+            using Install = void (*)(EGLDisplay, decltype(&saveBlob), decltype(&readBlob));
+            if (auto install = (Install)eglGetProcAddress("eglSetBlobCacheFuncsANDROID"))
+                install(d, saveBlob, readBlob);
+        }
         constexpr EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
                                     EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
         EGLint count;
@@ -515,6 +570,24 @@ u64 Context::execute(Process &p, Op op, const Word *a, Programs &programs) {
     GLint i = 0;
     GLsizei n = 0;
     auto first = (GLenum)a[0], second = (GLenum)a[1];
+#if defined(SWIFTMONY_ANGLE)
+    // ANGLE skips its disk cache when the client requests a binary. Keep
+    // this hint on the shared program while supporting both retrieval paths.
+    if (op == Op::glProgramParameteri && second == GL_PROGRAM_BINARY_RETRIEVABLE_HINT &&
+        a[2] <= GL_TRUE && glIsProgram(first)) {
+        if (a[2])
+            images->binaryHints.insert(first);
+        else
+            images->binaryHints.erase(first);
+        return 0;
+    }
+    if (op == Op::glDeleteProgram)
+        images->binaryHints.erase(first);
+    if (op == Op::glGetProgramiv && second == GL_PROGRAM_BINARY_RETRIEVABLE_HINT && glIsProgram(first)) {
+        output(2, (GLint)images->binaryHints.contains(first));
+        return 0;
+    }
+#endif
     if (first == externalTarget &&
         (op == Op::glTexParameteri || op == Op::glTexParameterf || op == Op::glTexParameteriv ||
          op == Op::glTexParameterfv || op == Op::glGetTexParameteriv || op == Op::glGetTexParameterfv))
