@@ -280,11 +280,23 @@ static int ra_map_clean(BE *be, int v) {
 
 static void vra_sync_all(BE *be);
 static void vra_inval_all(BE *be);
+/* Adjacent dirty GPRs share a single STP, including on deferred exits.
+ * A dirty register is always mapped. The thunk owns x0-x3 and SP. */
+static void store_gprs(BE *be) {
+    _Static_assert(OFF_X(30) <= 63 * 8, "GPR pair offset");
+    for (int v = RESIDENT; v < VREG_SP; ++v) {
+        if (!be->dirty[v]) continue;
+        if (v + 1 < VREG_SP && be->dirty[v + 1]) {
+            ei(be->e, enc_ldstp64(0, 0, be->v2h[v], be->v2h[v + 1], 28, OFF_X(v)));
+            ++v;
+        } else v_store(be, v);
+    }
+}
 static void sync_all(BE *be) {
     /* At instruction boundaries only architectural registers are live.
      * Mid-instruction exits still spill temporaries in slow_store_dirty. */
-    for (int v = RESIDENT; v < VREG_SP; v++)
-        if (be->v2h[v] >= 0 && be->dirty[v]) { v_store(be, v); be->dirty[v] = 0; }
+    store_gprs(be);
+    memset(be->dirty + RESIDENT, 0, VREG_SP - RESIDENT);
     vra_sync_all(be);
 }
 static void invalidate_all(BE *be) {
@@ -309,14 +321,19 @@ static int vra_use(BE *be, unsigned vn);
 static int vra_map(BE *be, unsigned vn);
 
 static void slow_store_dirty(BE *be) {
-    for (int v = RESIDENT; v < VREG_N; v++)
-        if (v != VREG_SP && be->v2h[v] >= 0 && be->dirty[v]) v_store(be, v);
+    store_gprs(be);
+    for (int v = VREG_TMP0; v < VREG_ZERO; ++v)
+        if (be->dirty[v]) v_store(be, v);
     vra_slow_store_dirty(be);
 }
 static void slow_reload_clobbered(BE *be) {
-    for (int v = RESIDENT; v < VREG_N; v++)
-        if (be->v2h[v] >= 0 && is_caller_saved(be->v2h[v]))
-            v_load_into(be, v, be->v2h[v]);
+    for (int v = RESIDENT; v < VREG_N; ++v) {
+        if (!is_caller_saved(be->v2h[v])) continue;
+        if (v + 1 < VREG_SP && is_caller_saved(be->v2h[v + 1])) {
+            ei(be->e, enc_ldstp64(1, 0, be->v2h[v], be->v2h[v + 1], 28, OFF_X(v)));
+            ++v;
+        } else v_load_into(be, v, be->v2h[v]);
+    }
     vra_slow_reload_all(be);                     /* v18-29: caller-saved */
 }
 
