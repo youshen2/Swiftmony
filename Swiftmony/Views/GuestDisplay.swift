@@ -112,7 +112,7 @@ private struct TouchSurface: UIViewRepresentable {
         var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
 
         func insertText(_ text: String) { device?.type(text) }
-        func deleteBackward() { device?.key(14) }
+        func deleteBackward() { device?.type("\u{8}") }
     }
 
     final class Surface: UIView {

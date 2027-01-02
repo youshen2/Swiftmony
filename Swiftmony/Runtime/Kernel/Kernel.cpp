@@ -204,7 +204,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
     constexpr u64 period = 1000000000 / SMDevice::mode.frequency;
     u64 lastTick = clock_gettime_nsec_np(CLOCK_MONOTONIC), lastElapsed = elapsed, credit = 0;
     while (!tasks.empty()) {
-        if (device->inputReady)
+        if (device->inputReady || device->textDeadline() <= now())
             deliverInput();
         if (watchdog.alert && now() >= watchdog.alert)
             watchdog.check(*tasks.begin()->second);
@@ -235,7 +235,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
         }
         bool active = false, haveExit = false;
         // Only running a guest slice advances monotonic time within a round.
-        u64 current = now(), next = current + 10000000;
+        u64 current = now(), next = std::min(current + 10000000, device->textDeadline());
         u64 wall = clock(0), nextWall = UINT64_MAX;
         u64 roundStart = clock_gettime_nsec_np(CLOCK_MONOTONIC), resume = UINT64_MAX;
         Process *deferred = nullptr;

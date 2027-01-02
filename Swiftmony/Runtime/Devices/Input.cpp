@@ -57,6 +57,24 @@ uint16_t sm_keyboard_character(uint8_t c, bool *shift) {
     return i == plain.npos ? 0 : sm_keyboard_code(0x1e + i);
 }
 
+void sm_device_type(SMDevice *device, const char *text) {
+    if (!text) {
+        device->enqueue({SMDevice::Input::Text, 0, false});
+        return;
+    }
+    // Publish one UIKit insertion with a single wakeup.
+    std::lock_guard guard(device->lock);
+    for (; *text; ++text) {
+        bool shift;
+        if (auto code = sm_keyboard_character(*text, &shift))
+            device->events.push_back({SMDevice::Input::Text, code, shift});
+    }
+    if (!device->events.empty()) {
+        device->inputReady = true;
+        device->inputChanged.notify_one();
+    }
+}
+
 void Scratch::inputDevices() {
     for (auto path :
          {"/dev/input", "/sys/devices/virtual/input", "/sys/class/input", "/sys/dev", "/sys/dev/char"})
@@ -96,6 +114,8 @@ void Scratch::inputDevice(int i) {
 void Kernel::keyboardOpened() {
     auto &d = *device;
     auto keys = std::exchange(d.openingKeys, std::nullopt);
+    if (keys)
+        d.textAt = now() + 400'000'000; // allow the guest IME to switch input modes
     if (keys && !keys->empty()) {
         std::lock_guard guard(d.lock);
         d.events.insert(d.events.begin(), keys->begin(), keys->end());
@@ -138,8 +158,10 @@ void Kernel::deliverInput() {
         for (auto &weak : inputs)
             if (auto input = weak.lock(); input && input->index == index)
                 input->disconnected = true;
-        if (index == 2)
+        if (index == 2) {
             d.openingKeys.reset();
+            d.typing.clear();
+        }
         if (index == 3)
             d.wheelX = d.wheelY = 0;
         for (int k = 1; k < (int)d.pressed.size(); ++k)
@@ -155,18 +177,44 @@ void Kernel::deliverInput() {
     if (battery)
         fs.setBattery(battery->percent, battery->charging, battery->plugged);
     std::erase_if(inputs, [](auto &stream) { return stream.expired(); });
-    for (auto item : items) {
+    using Input = SMDevice::Input;
+    while (!items.empty() || d.textDeadline() <= now()) {
+        // UIKit can submit a whole word at once. Pace the synthetic strokes
+        // on guest time while physical keys and touch remain immediate.
+        if (items.empty()) {
+            auto [code, shift] = d.typing.front();
+            d.typing.pop_front();
+            if (d.pressed.test(code))
+                continue;
+            shift = shift && !d.pressed.test(42);
+            if (shift)
+                items.push_back({Input::Key, 42, true});
+            items.push_back({Input::Key, code, true});
+            items.push_back({Input::Key, code, false});
+            if (shift)
+                items.push_back({Input::Key, 42, false});
+            d.textAt = now() + 80'000'000;
+        }
+        auto item = items.front();
+        items.pop_front();
         if (item.kind == SMDevice::Input::Connection) {
             connect(item.code, item.down);
             continue;
         }
-        using Input = SMDevice::Input;
-        const int index = item.kind == Input::Touch ? 0 : item.kind == Input::Key ? keyDevice(item.code) : 3;
+        bool key = item.kind == Input::Key || item.kind == Input::Text;
+        const int index = item.kind == Input::Touch ? 0 : key ? keyDevice(item.code) : 3;
         if ((index == 2 && !fs.nodes.contains("/dev/input/event2")) ||
             (index == 3 && !fs.nodes.contains("/dev/input/event3")))
             continue;
         if (index == 2 && d.openingKeys) {
             d.openingKeys->push_back(item);
+            continue;
+        }
+        if (item.kind == Input::Text) {
+            if (item.code)
+                d.typing.push_back({item.code, item.down});
+            else
+                d.typing.clear();
             continue;
         }
         bool start = false;

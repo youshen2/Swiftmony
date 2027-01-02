@@ -111,7 +111,7 @@ static void keyboard(const char *firmware) {
     auto open = [&] { return (int)Guest::call(p, 56, -100, g.text("/dev/input/event2"), 0x800); };
     assert(open() == -2);
     sm_device_keyboard(&g.device, true);
-    // A paste can arrive in the same batch as keyboard hotplug.
+    // Physical keystrokes can arrive in the same batch as keyboard hotplug.
     sm_device_key(&g.device, sm_keyboard_code(0xe1), true);
     g.kernel.deliverInput();
     assert(Guest::call(p, 63, watch, addr, 32) == 32);
@@ -154,7 +154,23 @@ static void keyboard(const char *firmware) {
     assert(Guest::call(p, 63, watch, addr, 64) == 64);
     assert(p.get<int>(addr + 4) == 0x200 && p.get<int>(addr + 36) == 0x100);
     assert(Guest::call(p, 63, fd, addr, 24) == -19 && p.ready(p.table->get(fd)) == 0x18);
-    assert(!pressed(open(), 42) && pressed(buttons, 172));
+    sm_device_type(&g.device, "Wi\b");
+    g.kernel.deliverInput();
+    auto attached = open();
+    assert(!pressed(attached, 42) && pressed(buttons, 172));
+    g.kernel.deliverInput();
+    assert(g.device.textDeadline() > p.now() && Guest::call(p, 63, attached, addr, 24) == -11);
+    g.kernel.elapsed += g.device.textDeadline() - p.now();
+    g.kernel.deliverInput();
+    keys = events(g, attached);
+    assert(keys.size() == 8 && keys[0].code == 42 && keys[2].code == 17 && !keys[6].value);
+    assert(g.device.textDeadline() > p.now());
+    g.kernel.elapsed += g.device.textDeadline() - p.now();
+    g.kernel.deliverInput();
+    assert(events(g, attached).front().code == 23);
+    sm_device_type(&g.device, nullptr);
+    g.kernel.deliverInput();
+    assert(g.device.textDeadline() == UINT64_MAX);
 }
 
 static void mouse(const char *firmware) {

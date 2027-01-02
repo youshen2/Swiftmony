@@ -22,7 +22,7 @@ struct SMDevice {
     using Buffer = std::shared_ptr<File::Bytes>;
     Buffer front, staging;
     struct Input {
-        enum Kind { Touch, Key, Connection, Motion, Scroll } kind;
+        enum Kind { Touch, Key, Connection, Motion, Scroll, Text } kind;
         uint16_t code;
         bool down;
         int x = 0, y = 0;
@@ -30,6 +30,13 @@ struct SMDevice {
     std::deque<Input> events;
     // Owned by the guest thread between keyboard hotplug and the first open.
     std::optional<std::deque<Input>> openingKeys;
+    struct Stroke {
+        uint16_t code;
+        bool shift;
+    };
+    std::deque<Stroke> typing;
+    uint64_t textAt = 0;
+    uint64_t textDeadline() const { return typing.empty() ? UINT64_MAX : textAt; }
     void enqueue(Input item);
     struct Battery {
         uint8_t percent;

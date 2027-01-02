@@ -50,7 +50,10 @@ nonisolated final class BootDevice: @unchecked Sendable {
             keyboards.insert(source)
         } else {
             if source == .accessory { releaseKeys() }
-            keyboards.remove(source)
+            let removed = keyboards.remove(source)
+            if removed == .screen && !keyboards.isEmpty {
+                sm_device_type(device, nil)
+            }
         }
         if wasEmpty != keyboards.isEmpty { sm_device_keyboard(device, !keyboards.isEmpty) }
     }
@@ -73,20 +76,13 @@ nonisolated final class BootDevice: @unchecked Sendable {
     }
 
     @MainActor func type(_ text: String) {
-        for byte in text.utf8 {
-            var shift = false
-            let code = sm_keyboard_character(byte, &shift)
-            if code != 0 { key(code, modifiers: shift ? [42] : []) }
-        }
+        sm_device_type(device, text)
     }
 
-    @MainActor func key(_ code: UInt16, modifiers: [UInt16] = []) {
+    @MainActor func key(_ code: UInt16) {
         guard !heldKeys.contains(code) else { return }
-        let temporary = modifiers.filter { !heldKeys.contains($0) }
-        for modifier in temporary { sm_device_key(device, modifier, true) }
         sm_device_key(device, code, true)
         sm_device_key(device, code, false)
-        for modifier in temporary.reversed() { sm_device_key(device, modifier, false) }
     }
 
     // UIDevice monitoring is shared by every window in this process.
