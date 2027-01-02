@@ -337,6 +337,7 @@ char *sm_execute(const char *directory, const char *model, const char *serial, c
 }
 char *sm_boot(SMDevice *device, const char *directory, const char *model, const char *serial,
               const uint8_t *storageKey, SMProgress keepGoing, SMLog output) {
+    SMDevice::prepareGraphics();
     return execute(device, storageKey, true, directory, model, serial, "/system/bin/init", "--second-stage 0",
                    keepGoing, output);
 }

@@ -52,6 +52,7 @@ struct SMDevice {
     int currentSlot = 0, primarySlot = 0, nextContact = 0, touching = 0;
     std::bitset<0x115> pressed;
     int wheelX = 0, wheelY = 0;
+    static void prepareGraphics();
     bool present(Process &p, const panel::Frame &frame);
     void bootEvent(const std::string &line);
     void update(const Kernel &kernel, unsigned groups);

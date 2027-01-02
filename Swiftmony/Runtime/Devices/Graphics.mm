@@ -16,6 +16,7 @@
 #include <OpenGL/gl3ext.h>
 #elif defined(SWIFTMONY_ANGLE)
 #import <Foundation/Foundation.h>
+#include <dispatch/dispatch.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #else
@@ -146,6 +147,10 @@ BlobSize readBlob(const void *key, BlobSize length, void *data, BlobSize capacit
 struct MetalDisplay {
     EGLDisplay handle = EGL_NO_DISPLAY;
     EGLConfig config = nullptr;
+    static MetalDisplay &shared() {
+        static MetalDisplay gpu;
+        return gpu;
+    }
     MetalDisplay() {
         constexpr EGLenum platformAngle = 0x3202;
         constexpr EGLAttrib platformType = 0x3203, typeMetal = 0x3489;
@@ -209,7 +214,7 @@ struct Context {
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLContext native = EGL_NO_CONTEXT;
     bool create(Context *shared) {
-        static MetalDisplay gpu;
+        auto &gpu = MetalDisplay::shared();
         if (!gpu.config)
             return false;
         display = gpu.handle;
@@ -1130,6 +1135,18 @@ u64 Context::execute(Process &p, Op op, const Word *a, Programs &programs) {
     return 0;
 }
 } // namespace
+
+void SMDevice::prepareGraphics() {
+#if defined(SWIFTMONY_ANGLE)
+    // Overlap driver startup with guest boot. Only the display is shared.
+    // Context creation and all GL commands stay on the emulation thread.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            MetalDisplay::shared();
+        }
+    });
+#endif
+}
 
 struct Graphics {
     u32 next = 1;
