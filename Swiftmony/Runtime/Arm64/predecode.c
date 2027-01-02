@@ -520,6 +520,9 @@ void pd_fill(PDEnt *e, u32 insn) {
                 case 0x5e004000: e->op = PD_SHA256H; break;
                 case 0x5e005000: e->op = PD_SHA256H2; break;
                 case 0x5e006000: e->op = PD_SHA256SU1; break;
+#ifdef __ARM_FEATURE_AES
+                case 0x0ee0e000: case 0x4ee0e000: e->op = PD_PMULL64; break;
+#endif
                 case 0x4ea08400: e->op = PD_ADD4S; break;
                 case 0x4ea01c00: e->op = PD_ORR16B; break;
                 default:
@@ -903,6 +906,7 @@ u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 
         [PD_AESD] = &&L_AESD,
         [PD_AESMC] = &&L_AESMC,
         [PD_AESIMC] = &&L_AESIMC,
+        [PD_PMULL64] = &&L_PMULL64,
 #endif
         [PD_ADD4S] = &&L_ADD4S,
         [PD_ORR16B] = &&L_ORR16B,
@@ -1013,6 +1017,12 @@ L_AESMC:
     vst1q_u8(c->v[e->rd].b, vaesmcq_u8(BYTES(rn))); NEXT;
 L_AESIMC:
     vst1q_u8(c->v[e->rd].b, vaesimcq_u8(BYTES(rn))); NEXT;
+L_PMULL64: {
+    unsigned lane = (insn >> 30) & 1;
+    poly128_t product = vmull_p64(c->v[e->rn].d[lane], c->v[e->rm].d[lane]);
+    vst1q_u64(c->v[e->rd].d, vreinterpretq_u64_p128(product));
+    NEXT;
+}
 #endif
 L_AND16B:
     vst1q_u8(c->v[e->rd].b, vandq_u8(BYTES(rn), BYTES(rm))); NEXT;

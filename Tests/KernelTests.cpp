@@ -187,7 +187,9 @@ static void vectorScan(const char *firmware) {
                   // FCVTL, FCVTN, then scalar and vector fixed point with six fractional bits.
                   0x0e617a9c, 0x0e616b9d, 0x1e18eba9, 0x0f3affbe, 0x0f3ae7df,
                   // TBL wraps from V31 to V0 with Rd == Rn == Rm. TBX preserves invalid indices.
-                  0x4e1e63de, 0x0e0410c6};
+                  0x4e1e63de, 0x0e0410c6,
+                  // PMULL uses the low halves. PMULL2 aliases each source in turn.
+                  0x0ee2e08d, 0x4ee2e084, 0x4ee2e1a2};
     pd_fill(&e, code[8]);
     assert(e.op == PD_LD1R);
     u8 data[44];
