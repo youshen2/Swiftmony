@@ -247,7 +247,7 @@ s64 Process::socketCall() {
         if (!s.listening)
             return -22;
         if (s.pending.empty())
-            return (h->flags & Nonblock) || timeout() ? -11 : suspend(Wait::IO, s.receiveTimeout);
+            return (h->flags & Nonblock) || timeout() ? -11 : waitForIO(*h, s.receiveTimeout);
         auto socket = s.pending.front();
         auto peer = socket->peer.lock();
         writeName(*this, peer ? peer->name : "", x[1], x[2]);
@@ -526,7 +526,7 @@ s64 Process::transferSocket(const GuestHandle &h) {
     if (s.messages.empty()) {
         if (s.readClosed || (s.type != 2 && (!peer || peer->writeClosed)))
             return 0;
-        return nonblock ? -11 : suspend(Wait::IO, s.receiveTimeout);
+        return nonblock ? -11 : waitForIO(*h, s.receiveTimeout);
     }
     auto &packet = s.messages.front();
     size_t copied = 0;

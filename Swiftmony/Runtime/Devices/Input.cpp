@@ -323,7 +323,7 @@ s64 Process::inputCall(Descriptor &d) {
         if (x[2] < size)
             return -22;
         if (q.empty())
-            return d.flags & 0x800 ? -11 : suspend(Wait::IO);
+            return d.flags & 0x800 ? -11 : waitForIO(d);
         auto n = std::min<u64>(q.size(), x[2] / size);
         group->handlesInputOrDisplay = true;
         for (size_t i = 0; i < n; ++i) {

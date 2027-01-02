@@ -125,7 +125,7 @@ s64 Process::notificationCall() {
         return 0;
     }
     if (stream.records.empty())
-        return (h->flags & 0x800) ? -11 : suspend(Wait::IO);
+        return (h->flags & 0x800) ? -11 : waitForIO(*h);
     u64 used = 0;
     while (!stream.records.empty()) {
         auto &record = stream.records.front();

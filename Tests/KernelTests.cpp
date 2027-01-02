@@ -541,6 +541,27 @@ static void eventWaits(const char *firmware) {
     assert((s64)p.cpu.x[0] == -9);
 }
 
+static void blockingReads(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto &other = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x500 | 17));
+    constexpr auto addr = Guest::buffer;
+    auto counter = Guest::call(p, 19), unrelated = Guest::call(p, 19);
+    assert(Guest::call(p, 199, 1, 1, 0, addr + 64) == 0);
+    u64 value = 1;
+    p.put(addr, &value, 8);
+    auto transfer = [&](int reader, int writer) {
+        Guest::call(p, 63, reader, addr + 8, 8);
+        assert(p.wait == Process::Wait::IO);
+        assert(Guest::call(other, 64, unrelated, addr, 8) == 8 && p.waitToken() == p.waitRevision);
+        assert(Guest::call(other, 64, writer, addr, 8) == 8 && p.waitToken() != p.waitRevision);
+        p.dispatch();
+        assert(p.cpu.x[0] == 8 && p.get<u64>(addr + 8) == value);
+    };
+    transfer(counter, counter);
+    transfer(p.get<int>(addr + 64), p.get<int>(addr + 68));
+}
+
 static void pollWaits(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -946,6 +967,7 @@ int main(int argc, char **argv) {
     chainedPages(argv[1]);
     watchdog(argv[1]);
     eventWaits(argv[1]);
+    blockingReads(argv[1]);
     pollWaits(argv[1]);
     socketEdges(argv[1]);
     ueventEdges(argv[1]);

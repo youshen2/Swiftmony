@@ -92,6 +92,12 @@ bool loopsBack(const GuestHandle &child, const GuestHandle &parent, int depth = 
 }
 } // namespace
 
+s64 Process::waitForIO(const Descriptor &file, u64 duration) {
+    if (auto source = pollSource(file))
+        eventSources.push_back(std::move(source));
+    return suspend(Wait::IO, duration);
+}
+
 int Process::ready(const GuestHandle &h) {
     if (!h || (h->flags & 0x200000))
         return Invalid;
@@ -285,13 +291,13 @@ s64 Process::eventCall() {
             if (increment == ~0ull)
                 return -22;
             if (increment >= ~0ull - e.count)
-                return (h->flags & 0x800) ? -11 : suspend(Wait::IO);
+                return (h->flags & 0x800) ? -11 : waitForIO(*h);
             e.count += increment;
             e.readable();
             return 8;
         }
         if (!(ready(h) & In))
-            return (h->flags & 0x800) ? -11 : suspend(Wait::IO);
+            return (h->flags & 0x800) ? -11 : waitForIO(*h);
         u64 value;
         if (h->file.path == "timerfd") {
             auto time = e.wallTimer ? kernel->clock(0) : now();

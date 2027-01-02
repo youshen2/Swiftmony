@@ -26,6 +26,7 @@ struct Process : Machine {
     s64 markFiles(FileNotifications &stream);
     s64 copyFile();
     int ready(const GuestHandle &handle);
+    s64 waitForIO(const Descriptor &file, u64 duration = 0);
     s64 transferSocket(const GuestHandle &handle);
 
     // Keep the fields inspected on each scheduler pass together.
