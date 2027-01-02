@@ -126,7 +126,13 @@ struct Kernel {
     u32 verifiedFiles = 0;
     bool parameters = false;
     bool streaming = false;
-    std::vector<u64> asleepUntil;
+    // The blocked task owns its descriptor table until it wakes. A null
+    // pointer selects a timer/futex deadline instead of a Binder wait token.
+    struct WaitHint {
+        u64 deadlineOrToken = 0;
+        const u64 *closed = nullptr;
+    };
+    std::vector<WaitHint> waitHints;
     int nextId = 2, nextRing = 1;
     unsigned nextNamespace = 2, nextMount = 1;
     u64 instructions = 0, revision = 1, binderRevision = 0;

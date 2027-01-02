@@ -662,19 +662,30 @@ static void sleepingThread(const char *firmware) {
     Guest::call(thread, 98, addr, 128, 0); // FUTEX_WAIT_PRIVATE
     assert(thread.wait == Process::Wait::Futex);
 
-    // Both threads yield each round. Wake the waiter between two rounds,
-    // with no new thread or signal to force the scheduler to rebuild.
-    const u32 loop[] = {0xd4000001, 0x17ffffff};
+    auto fd = Guest::call(p, 56, -100, g.text("/dev/binder", 128), 2);
+    auto &reader = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x10d00)); // also share files
+    u64 request[] = {0, 0, 0, 64, 0, addr + 256};
+    p.put(addr + 128, request, sizeof request);
+    Guest::call(reader, 29, fd, 0xc0306201, addr + 128);
+    assert(reader.wait == Process::Wait::Binder);
+
+    // Wake both waiters without rebuilding the round or changing the Binder
+    // revision. The reader saves its ioctl result in x9 before sched_yield.
+    const u32 loop[] = {0xd4000001, 0x17ffffff, 0xaa0003e9, 0xd2800f88, 0xd4000001};
     p.map(addr + pageSize, pageSize, Read | Write | Execute);
     p.put(addr + pageSize, loop, sizeof loop);
     p.cpu.pc = thread.cpu.pc = addr + pageSize;
+    reader.cpu.pc = p.cpu.pc + 8;
     p.cpu.x[8] = thread.cpu.x[8] = 124;
     __block int round = 0;
     p.running = ^bool(u64) {
-        if (++round == 2)
+        if (++round == 2) {
             assert(p.kernel->wake(thread.futex, 1) == 1);
+            assert(p.table->close(fd) == 0);
+        }
         if (round == 3) {
             assert(thread.cpu.icount == 1);
+            assert(reader.cpu.icount == 3 && (s64)reader.cpu.x[9] == -9);
             p.terminate(0, true);
         }
         return true;

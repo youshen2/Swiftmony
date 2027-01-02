@@ -326,10 +326,10 @@ int Kernel::signal(int id, int sig, bool thread, const SignalInfo *info) {
     }
     pending |= 1ull << (sig - 1);
     // A shared signal can be taken by any unmasked thread of the group.
-    if (thread && target->roundIndex < asleepUntil.size())
-        asleepUntil[target->roundIndex] = 0;
+    if (thread && target->roundIndex < waitHints.size())
+        waitHints[target->roundIndex] = {};
     else
-        std::fill(asleepUntil.begin(), asleepUntil.end(), 0);
+        std::fill(waitHints.begin(), waitHints.end(), WaitHint{});
     ++revision;
     return 0;
 }

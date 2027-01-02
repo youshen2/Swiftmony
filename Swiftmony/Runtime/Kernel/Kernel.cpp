@@ -36,8 +36,8 @@ Process *Kernel::find(int pid) {
 }
 
 void Process::finishWait(s64 result) {
-    if ((wait == Wait::Futex || wait == Wait::Timer) && roundIndex < kernel->asleepUntil.size())
-        kernel->asleepUntil[roundIndex] = 0;
+    if (wait != Wait::None && roundIndex < kernel->waitHints.size())
+        kernel->waitHints[roundIndex] = {};
     if (wait == Wait::IO)
         eventSources.clear();
     if (wait == Wait::Binder)
@@ -212,7 +212,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
         // that removes tasks, and happens after the whole round completes.
         if (round.size() != tasks.size()) {
             round.clear();
-            asleepUntil.assign(tasks.size(), 0);
+            waitHints.assign(tasks.size(), {});
             groups = 0;
             for (auto &[id, task] : tasks) {
                 task->roundIndex = (unsigned)round.size();
@@ -234,18 +234,32 @@ void Kernel::run(std::unique_ptr<Process> root) {
             return;
         }
         bool active = false, haveExit = false;
-        u64 next = now() + 10000000;
+        // Only running a guest slice advances monotonic time within a round.
+        u64 current = now(), next = current + 10000000;
         u64 wall = clock(0), nextWall = UINT64_MAX;
         u64 roundStart = clock_gettime_nsec_np(CLOCK_MONOTONIC), resume = UINT64_MAX;
         Process *deferred = nullptr;
         for (size_t i = 0; i < round.size(); ++i) {
-            auto &until = asleepUntil[i];
-            if (until > now()) {
+            auto &hint = waitHints[i];
+            auto until = hint.deadlineOrToken;
+            if (until > current && !hint.closed) {
                 if (until < next)
                     next = std::min(next, round[i]->latestWake(until));
                 continue;
             }
-            until = 0;
+            // A driver-wide revision can change without waking this reader.
+            // Keep the common no-work check out of the full dispatch path.
+            bool binderReady = hint.closed != nullptr;
+            if (binderReady) {
+                auto token = binderRevision + *hint.closed;
+                if (until == token)
+                    continue;
+                if (!round[i]->binderReader.ready(*hint.closed)) {
+                    hint.deadlineOrToken = token;
+                    continue;
+                }
+            }
+            hint = {};
             auto &p = *round[i];
             int tid = p.tid;
             if (p.exited) {
@@ -261,7 +275,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     p.deliverSignal();
                 if (!p.exited && p.wait != Process::Wait::None) {
                     bool changed = p.waitRevision != p.waitToken();
-                    if (p.timeout() || (p.wallDeadline && p.wallDeadline <= wall)) {
+                    if ((p.deadline && p.deadline <= current) || (p.wallDeadline && p.wallDeadline <= wall)) {
                         if (p.wait == Process::Wait::Futex)
                             p.finishWait(-110);
                         else if (p.wait == Process::Wait::Timer)
@@ -269,12 +283,12 @@ void Kernel::run(std::unique_ptr<Process> root) {
                         else
                             p.dispatch();
                     } else if (changed && p.wait == Process::Wait::Binder) {
-                        if (p.binderReader.ready(p.table->closed))
+                        if (binderReady || p.binderReader.ready(p.table->closed))
                             p.dispatch();
                         else
                             p.waitRevision = p.waitToken();
                     } else if ((changed && (p.wait != Process::Wait::Signal || p.cpu.x[8] == 137)) ||
-                               (p.wakeTime && p.wakeTime <= now()))
+                               (p.wakeTime && p.wakeTime <= current))
                         p.dispatch();
                 }
                 if (!p.exited && p.wait == Process::Wait::None) {
@@ -304,16 +318,21 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     instructions += p.cpu.icount - p.sliceStart;
                     // Time spent by the host interpreter must not expire guest watchdogs.
                     elapsed += p.sliceNanoseconds();
+                    current = now();
                     busyTime[core] += p.sliceNanoseconds();
                     p.group->cpuTime += p.sliceNanoseconds();
                     p.group->maxRSS = p.peakRSS();
                 }
-                // Secondary threads waiting on a timer or futex have no I/O
-                // readiness to poll. Signals and futex wakes clear their slots.
-                // Leaders still need to fire group timers every round.
-                if (p.pid != tid && (p.wait == Process::Wait::Futex || p.wait == Process::Wait::Timer) &&
-                    !p.wallDeadline && !p.wakeTime && !p.pending && !p.group->pending)
-                    until = p.deadline ? p.deadline : UINT64_MAX;
+                // Signals and explicit wakes clear the hints. Leaders still
+                // have to fire group timers on each pass.
+                bool timed = p.wait == Process::Wait::Timer || p.wait == Process::Wait::Futex;
+                if (p.pid != tid && (timed || p.wait == Process::Wait::Binder) &&
+                    !p.wallDeadline && !p.wakeTime && !p.pending && !p.group->pending) {
+                    if (timed)
+                        hint.deadlineOrToken = p.deadline ? p.deadline : UINT64_MAX;
+                    else if (!p.deadline)
+                        hint = {p.waitRevision, &p.table->closed};
+                }
                 if (p.deadline && p.deadline < next)
                     next = std::min(next, p.latestWake(p.deadline));
                 if (p.wakeTime && p.wakeTime < next)
