@@ -479,6 +479,34 @@ static void chainedPages(const char *firmware) {
     }
 }
 
+static void motionHub(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto address = Guest::buffer;
+    p.capabilities[0] = 0;
+    assert(Guest::call(p, 56, -100, g.text("/dev/motionhub"), 2) == -13);
+    p.uid = p.gid = 3033;
+    auto fd = Guest::call(p, 56, -100, address, 2);
+    assert(fd >= 0);
+    auto control = [&](u32 command, u16 motion) {
+        p.put(address, &motion, sizeof motion);
+        return Guest::call(p, 29, fd, command, address);
+    };
+    assert(control(0x4002b107, 25) == 0 && control(0x4002b101, 35) == 0);
+    assert(p.table->get(fd)->motion->enabled[35]);
+    assert(control(0x4002b101, 255) == -22 && control(0x4002b102, 35) == 0);
+
+    assert(!p.table->get(fd)->motion->enabled[35]);
+    // A stationary board should leave the reader asleep across unrelated I/O.
+    assert(p.ready(p.table->get(fd)) == 0);
+    assert(Guest::call(p, 25, fd, 4, 04002) == 0);
+    assert(Guest::call(p, 63, fd, address, 1024) == -11);
+    assert(Guest::call(p, 25, fd, 4, 2) == 0);
+    Guest::call(p, 63, fd, address, 1024);
+    ++g.kernel.revision;
+    assert(p.wait == Process::Wait::IO && p.waitRevision == p.waitToken());
+}
+
 static void watchdog(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -1052,6 +1080,7 @@ int main(int argc, char **argv) {
     interpreterState(argv[1]);
     executableImages(argv[1]);
     chainedPages(argv[1]);
+    motionHub(argv[1]);
     watchdog(argv[1]);
     eventWaits(argv[1]);
     blockingReads(argv[1]);

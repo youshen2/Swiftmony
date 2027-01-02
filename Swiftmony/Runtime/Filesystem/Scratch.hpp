@@ -118,6 +118,9 @@ struct Scratch {
         auto watchdog = makeNode(S_IFCHR | 0660);
         watchdog->uid = watchdog->gid = 1100;
         nodes["/dev/watchdog"] = watchdog;
+        auto motion = makeNode(S_IFCHR | 0660);
+        motion->uid = motion->gid = 3033; // sensor_host
+        nodes["/dev/motionhub"] = motion;
         inputDevices();
         powerDevices();
         nodes["/sys/devices/system/cpu"] = makeNode(S_IFDIR | 0755);

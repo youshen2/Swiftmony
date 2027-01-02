@@ -24,6 +24,8 @@ struct Interval {
 };
 
 std::shared_ptr<EventSource> pollSource(const Descriptor &file) {
+    if (file.motion)
+        return file.motion;
     if (file.input)
         return file.input->activity;
     if (file.notifications)
@@ -120,6 +122,8 @@ int Process::ready(const GuestHandle &h) {
         pollsBinder = true;
         return kernel->binder(h->binderIndex).readable(*this) ? In : 0;
     }
+    if (h->motion)
+        return 0;
     if (h->input)
         return h->input->disconnected ? Error | Hangup : h->input->queue.empty() ? 0 : In;
     if (h->notifications)

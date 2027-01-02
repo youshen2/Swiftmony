@@ -1,6 +1,7 @@
 #pragma once
 #include "../Filesystem/Scratch.hpp"
 #include "EventSource.hpp"
+#include <bitset>
 #include <deque>
 #include <set>
 
@@ -78,6 +79,9 @@ struct FileNotifications {
     void enqueue(int id, uint32_t mask, uint32_t cookie = 0, const std::string &name = {});
 };
 
+struct MotionHub : EventSource {
+    std::bitset<255> enabled;
+};
 struct Descriptor {
     File file;
     std::shared_ptr<Scratch::Entry> inode;
@@ -93,6 +97,7 @@ struct Descriptor {
     std::shared_ptr<Events> events;
     std::shared_ptr<FileNotifications> notifications;
     std::shared_ptr<InputStream> input;
+    std::shared_ptr<MotionHub> motion;
     std::shared_ptr<VideoDecoder> decoder;
     std::shared_ptr<AudioOutput> audio;
     std::shared_ptr<MountNamespace> mountNamespace;

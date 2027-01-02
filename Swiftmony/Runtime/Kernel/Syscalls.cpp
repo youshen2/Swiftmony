@@ -131,11 +131,15 @@ s64 Process::filesCall() {
             d->binderIndex = 2;
         if (d->file.path == "/dev/ashmem")
             d->bytes = std::make_shared<Storage>(scratch->available);
-        if (d->file.path == "/dev/watchdog") {
+        if (d->file.path == "/dev/motionhub")
+            d->motion = std::make_shared<MotionHub>();
+        if (d->motion || d->file.path == "/dev/watchdog") {
             auto &node = *d->inode;
             if (!(capabilities[0] & 2) && uid != (int)node.uid && gid != (int)node.gid &&
                 std::find(groups.begin(), groups.end(), node.gid) == groups.end())
                 return -13;
+        }
+        if (d->file.path == "/dev/watchdog") {
             auto &wd = kernel->watchdog;
             if (!wd.owner.expired())
                 return -16;
@@ -655,7 +659,8 @@ s64 Process::filesCall() {
                                                             {"/dev/swiftmony/display", 64},
                                                             {"/dev/swiftmony/keys", 65},
                                                             {"/dev/swiftmony/video", 66},
-                                                            {"/dev/swiftmony/audio", 67}};
+                                                            {"/dev/swiftmony/audio", 67},
+                                                            {"/dev/motionhub", 68}};
             auto entry = misc.find(f.path);
             if (entry != misc.end())
                 st[4] = (10 << 8) | entry->second;
@@ -700,6 +705,29 @@ s64 Process::filesCall() {
         return -9;
     if (d.observedPid)
         return nr == 29 ? -25 : -22;
+    if (d.motion) {
+        // The virtual board is stationary. Keep motion subscriptions per
+        // open file, with no synthetic steps, rotations or pickup events.
+        if (nr == 63) {
+            if ((d.flags & 3) == 1)
+                return -9;
+            if (!x[2])
+                return 0;
+            return d.flags & 04000 ? -11 : waitForIO(d);
+        }
+        if (nr == 29) {
+            constexpr u32 start = 0x4002b101, stop = 0x4002b102, configure = 0x4002b107;
+            u32 request = (u32)x[1];
+            if (request != start && request != stop && request != configure)
+                return -25;
+            auto type = get<u16>(x[2]);
+            if (type >= d.motion->enabled.size())
+                return -22;
+            if (request != configure)
+                d.motion->enabled.set(type, request == start);
+            return 0;
+        }
+    }
     if (d.notifications && (nr == 29 || nr == 63))
         return notificationCall();
     if (d.input && (nr == 63 || (nr == 29 && ((x[1] >> 8) & 255) == 'E')))
