@@ -189,6 +189,21 @@ static void interpreterState(const char *firmware) {
         pd_run(&p.cpu, g.kernel.decoded.get(), reinterpret_cast<const u8 *>(code), &p.exception, limit,
                p.vm->dtlb(), nullptr, false);
     };
+    // Stack saves and restores can chain, but must stop at the slice limit.
+    // stp x0,x1,[sp] / stp x2,x3,[sp,#16] / ldp x4,x5,[sp] / ldp x6,x7,[sp,#16]
+    u32 stack[] = {0xa90007e0, 0xa9010fe2, 0xa94017e4, 0xa9411fe6};
+    memcpy(code + 8, stack, sizeof stack);
+    p.cpu.pc = 0x20020;
+    p.cpu.sp_el[0] = Guest::buffer;
+    for (int i = 0; i < 4; ++i)
+        p.cpu.x[i] = 0x100000000ull + i;
+    p.cpu.x[6] = 0;
+    run(3);
+    assert(!p.exception && p.cpu.pc == 0x2002c && p.cpu.x[5] == p.cpu.x[1] && !p.cpu.x[6]);
+    run(4);
+    assert(!p.exception && p.cpu.x[6] == p.cpu.x[2] && p.cpu.x[7] == p.cpu.x[3]);
+    p.cpu.icount = 0;
+    p.cpu.x[1] = 0;
     // The compare fast path must stop before fetching across a page boundary.
     code[pageSize / 4 - 1] = 0xf100003f; // cmp x1, #0
     p.cpu.pc = 0x20ffc;

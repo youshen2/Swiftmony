@@ -1595,8 +1595,21 @@ L_LDRLITV:
     }
 
     /* ---- integer pairs (rm = Rt2; both loads land before either write) ---- */
+    /* Prologues and epilogues often save several register pairs in a row.
+     * Offset-only stack hits need no writeback, width or XZR handling.
+     * Leave split pages and TLB misses to the fault-aware path below. */
 L_LDP64:
     {
+        if (e->op == PD_LDP64 && e->rn == 31 && e->rd != 31 && e->rm != 31) {
+            const void *ptr = pd_pointer(dtlb, reg_xsp(c, 31) + e->imm, 16, false);
+            if (ptr) {
+                u64 pair[2];
+                memcpy(pair, ptr, sizeof pair);
+                c->x[e->rd] = pair[0];
+                c->x[e->rm] = pair[1];
+                THEN(LDP64);
+            }
+        }
         bool is64 = (e->op == PD_LDP64 || e->op == PD_LDP64PRE || e->op == PD_LDP64POST);
         bool post = (e->op == PD_LDP64POST || e->op == PD_LDP32POST);
         bool wb = post || e->op == PD_LDP64PRE || e->op == PD_LDP32PRE;
@@ -1615,10 +1628,18 @@ L_LDP64:
             set_x(c, e->rm, b);
         }
         if (wb) set_xsp(c, e->rn, post ? base + e->imm : addr);
-        NEXT;
+        THEN(LDP64);
     }
 L_STP64:
     {
+        if (e->op == PD_STP64 && e->rn == 31 && e->rd != 31 && e->rm != 31) {
+            void *ptr = pd_pointer(dtlb, reg_xsp(c, 31) + e->imm, 16, true);
+            if (ptr) {
+                u64 pair[] = {c->x[e->rd], c->x[e->rm]};
+                memcpy(ptr, pair, sizeof pair);
+                THEN(STP64);
+            }
+        }
         bool is64 = (e->op == PD_STP64 || e->op == PD_STP64PRE || e->op == PD_STP64POST);
         bool post = (e->op == PD_STP64POST || e->op == PD_STP32POST);
         bool wb = post || e->op == PD_STP64PRE || e->op == PD_STP32PRE;
@@ -1634,7 +1655,7 @@ L_STP64:
             ACCESS(pd_write(c, dtlb, addr + 4, 4, reg_x(c, e->rm)));
         }
         if (wb) set_xsp(c, e->rn, post ? base + e->imm : addr);
-        NEXT;
+        THEN(STP64);
     }
 
     /* ---- FP/SIMD register load/store (rd = Vt) ---- */
