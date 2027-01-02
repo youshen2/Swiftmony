@@ -517,6 +517,19 @@ static void scheduling(const char *firmware) {
     assert(Guest::call(p, 140, 1, 0, 7) == 0 && Guest::call(p, 141, 0, child) == 13);
 }
 
+static void controlGroups(const char *firmware) {
+    Guest g(firmware);
+    auto &p = g.p;
+    auto &thread = *g.kernel.tasks.at((int)Guest::call(p, 220, 0x10900));
+    const std::string root = "/dev/cpuset", top = root + "/top-app";
+    p.scratch->mountGroups(root, "cpuset");
+    p.scratch->addGroup(top, root, "cpuset");
+    assert(thread.writeControl(top + "/tasks", "0") == 1);
+    assert(thread.groupPath(root) == top && p.groupPath(root) == root);
+    assert(p.writeControl(root + "/cgroup.procs", "0") == 1);
+    assert(thread.groupPath(root) == root && p.groupPath(root) == root);
+}
+
 static void threadQoS(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
@@ -593,6 +606,7 @@ int main(int argc, char **argv) {
     binderWaits(argv[1]);
     syscallFilters(argv[1]);
     scheduling(argv[1]);
+    controlGroups(argv[1]);
     threadQoS(argv[1]);
     keyringIds(argv[1]);
     utsNames(argv[1]);

@@ -139,13 +139,17 @@ s64 Process::writeControl(const std::string &path, std::string input) {
             return -3;
         if (!manage && uid != target->second->uid)
             return -13;
-        for (auto &[number, t] : kernel->tasks) {
-            if (name == "tasks" ? number != id : t->pid != target->second->pid)
-                continue;
-            t->membership[g.root] = directory;
+        auto assign = [&](Process &task) {
+            task.membership[g.root] = directory;
             if (g.controller == "freezer")
-                t->frozen = g.settings["freezer.state"] == "FROZEN";
-        }
+                task.frozen = g.settings["freezer.state"] == "FROZEN";
+        };
+        if (name == "tasks")
+            assign(*target->second);
+        else
+            for (auto &[_, task] : kernel->tasks)
+                if (task->pid == target->second->pid)
+                    assign(*task);
     } else {
         if (!manage)
             return -13;
