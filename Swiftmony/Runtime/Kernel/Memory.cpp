@@ -148,6 +148,45 @@ void AddressSpace::invalidate(u64 at, u64 end) {
     }
 }
 
+void AddressSpace::PrivatePages::insert(u64 base, std::shared_ptr<Page> page) {
+    auto &leaf = table[key(base)];
+    if (!leaf)
+        leaf = std::make_shared<Leaf>();
+    else
+        detach(leaf);
+    leaf->frames[index(base)] = std::move(page);
+    ++leaf->used;
+    ++count;
+}
+
+// mremap prepares an empty, disjoint destination before moving pages.
+void AddressSpace::PrivatePages::discard(u64 at, u64 end, u64 moveTo) {
+    for (auto it = table.lower_bound(key(at)); it != table.end() && it->first < end;) {
+        auto &[base, leaf] = *it;
+        if (!moveTo && at <= base && end >= base + span) {
+            count -= leaf->used;
+            it = table.erase(it);
+            continue;
+        }
+        for (u64 p = std::max(at, base); p < std::min(end, base + span); p += pageSize) {
+            if (!leaf->frames[index(p)])
+                continue;
+            detach(leaf);
+            auto &frame = leaf->frames[index(p)];
+            if (moveTo)
+                insert(moveTo + (p - at), std::move(frame));
+            else
+                frame.reset();
+            --leaf->used;
+            --count;
+        }
+        if (!leaf->used)
+            it = table.erase(it);
+        else
+            ++it;
+    }
+}
+
 void AddressSpace::unmap(u64 at, u64 end) {
     auto next = regions.lower_bound(end);
     if (next == regions.begin() || std::prev(next)->second.end <= at)
@@ -156,7 +195,7 @@ void AddressSpace::unmap(u64 at, u64 end) {
     split(at);
     split(end);
     regions.erase(regions.lower_bound(at), regions.lower_bound(end));
-    modified.erase(modified.lower_bound(at), modified.lower_bound(end));
+    modified.discard(at, end);
 }
 
 void AddressSpace::install(u64 at, Region region) {
@@ -221,12 +260,17 @@ u8 *AddressSpace::translate(u64 base, int prot, size_t index) {
     auto &r = (--it)->second;
     if (base >= r.end || (r.protection & prot) != prot)
         return nullptr;
-    auto page = modified.find(base);
-    if (page != modified.end()) {
-        auto &frame = page->second;
+    auto page = modified.table.find(PrivatePages::key(base));
+    auto slotIndex = PrivatePages::index(base);
+    if (page != modified.table.end() && page->second->frames[slotIndex]) {
+        auto &leaf = page->second;
+        if (prot & Write)
+            PrivatePages::detach(leaf);
+        auto &frame = leaf->frames[slotIndex];
         if ((prot & Write) && frame.use_count() > 1)
             frame = copyPage(frame->data);
-        return publish({base, frame.use_count() == 1 ? r.protection : r.protection & ~Write,
+        bool exclusive = leaf.use_count() == 1 && frame.use_count() == 1;
+        return publish({base, exclusive ? r.protection : r.protection & ~Write,
                         bool(r.protection & Write), frame->data, nullptr});
     }
     alignas(16) static u8 zero[pageSize]{};
@@ -255,7 +299,8 @@ u8 *AddressSpace::translate(u64 base, int prot, size_t index) {
             entry.imagePage = r.file->imagePage + off / pageSize;
         return publish(entry);
     }
-    auto &data = modified[base];
-    data = copyPage(source);
-    return publish({base, r.protection, true, data->data, nullptr});
+    auto data = copyPage(source);
+    auto *bytes = data->data;
+    modified.insert(base, std::move(data));
+    return publish({base, r.protection, true, bytes, nullptr});
 }

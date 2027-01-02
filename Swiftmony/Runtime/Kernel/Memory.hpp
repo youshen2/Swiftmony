@@ -42,7 +42,27 @@ struct AddressSpace {
     };
     std::shared_ptr<Page> copyPage(const u8 *source) const;
     std::map<u64, Region> regions;
-    std::map<u64, std::shared_ptr<Page>> modified;
+    // Copy only the page table root on fork. Detach a leaf before a write,
+    // then copy the physical page if another process still references it.
+    struct PrivatePages {
+        static constexpr size_t slots = 16;
+        static constexpr u64 span = slots * pageSize;
+        struct Leaf {
+            std::array<std::shared_ptr<Page>, slots> frames{};
+            size_t used = 0;
+        };
+        std::map<u64, std::shared_ptr<Leaf>> table;
+        size_t count = 0;
+        size_t size() const { return count; }
+        static u64 key(u64 base) { return base & ~(span - 1); }
+        static size_t index(u64 base) { return (base / pageSize) % slots; }
+        static void detach(std::shared_ptr<Leaf> &leaf) {
+            if (leaf.use_count() > 1)
+                leaf = std::make_shared<Leaf>(*leaf);
+        }
+        void insert(u64 base, std::shared_ptr<Page> page);
+        void discard(u64 at, u64 end, u64 moveTo = 0);
+    } modified;
     bool privateBarrier = false;
     u64 heap = 0x60000000, nextMap = 0x200000000;
     struct Translation {

@@ -41,9 +41,19 @@ static void sharedPages(const char *firmware) {
     Guest g(firmware);
     auto &p = g.p;
     g.text("parent");
+    constexpr auto src = Guest::buffer + pageSize, dest = src + pageSize;
+    p.map(src, 2 * pageSize, Read | Write);
+    p.put(src, "shared", 7);
+    p.put(dest, "replaced", 9);
     auto available = g.kernel.freeKiB();
     auto &child = *g.kernel.tasks.at((int)Guest::call(p, 220, 17));
     assert(g.kernel.freeKiB() == available && child.peakRSS() == p.peakRSS());
+    // A read through the forked leaf must not install a writable translation.
+    assert(child.stringAt(Guest::buffer) == "parent");
+    assert(Guest::call(child, 216, src, pageSize, pageSize, 3, dest) == dest);
+    assert(!child.pointer(src, Read) && child.stringAt(dest) == "shared");
+    assert(child.vm->modified.size() + 1 == p.vm->modified.size());
+    assert(p.stringAt(src) == "shared" && p.stringAt(dest) == "replaced");
     child.put(Guest::buffer, "child", 6);
     assert(g.kernel.freeKiB() + pageSize / 1024 == available);
     assert(p.stringAt(Guest::buffer) == "parent" && child.stringAt(Guest::buffer) == "child");

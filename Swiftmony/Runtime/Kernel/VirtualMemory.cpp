@@ -111,12 +111,7 @@ s64 Process::memoryCall() {
         auto moved = it->second;
         moved.end = dest + newSize;
         space.install(dest, std::move(moved));
-        auto src = space.modified.lower_bound(address);
-        while (src != space.modified.end() && src->first < std::min(end, address + newSize)) {
-            auto node = space.modified.extract(src++);
-            node.key() = dest + node.key() - address;
-            space.modified.insert(std::move(node));
-        }
+        space.modified.discard(address, std::min(end, address + newSize), dest);
         space.unmap(address, end);
         return dest;
     }
@@ -127,7 +122,7 @@ s64 Process::memoryCall() {
     case 233:
         if (x[2] == 4) {
             space.invalidate(address, end);
-            space.modified.erase(space.modified.lower_bound(address), space.modified.lower_bound(end));
+            space.modified.discard(address, end);
         }
         return 0;
     }
