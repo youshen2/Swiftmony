@@ -23,6 +23,7 @@ typedef struct JBlock {
     u64 pc;
     const u8 *entry;
     const u32 *targets;
+    int split_stack;
 } JBlock;
 typedef struct JitEnv {
     CPU *c;

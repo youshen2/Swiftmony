@@ -9,7 +9,8 @@
  *   x24 = guest page base            survives calls and same-page branches
  *   x25 = limit, x26 = icount        scheduler state for the current chain
  *   x19-x22                          guest x0-x3 across chained blocks
- *   x23, x9-x15                      allocatable pool (guest values)
+ *   x23                              checked stack base or allocatable
+ *   x9-x15                           allocatable pool (guest values)
  *
  * Guest NZCV maps 1:1 onto host NZCV: S-ops emit native ADDS/SUBS/ANDS and
  * consumers use native B.cond/CSEL/CCMP. Because MRS reads NZCV without
@@ -64,6 +65,8 @@ typedef struct BE {
     u32 lru[HREG_N];
     u32 stamp;
     int fl;
+    int stack_end;
+    s64 stack_lo;
     /* guest V-register cache: host v18-v29 (v0-v3/v16-v17 stay recipe
      * scratch; v8-v15 are AAPCS callee-saved and the thunks don't save
      * them) */
@@ -223,7 +226,7 @@ static void ra_unmap(BE *be, int v) {
 static int ra_alloc(BE *be) {
     int best = -1;
     u32 best_lru = ~0u;
-    for (int i = 0; i < POOL_N; i++) {
+    for (int i = be->stack_end != 0; i < POOL_N; i++) {
         int h = pool[i];
         if (be->h2v[h] == VREG_N) return h;
         if (be->lru[h] < best_lru) { best_lru = be->lru[h]; best = h; }
@@ -1896,6 +1899,54 @@ static void emit_atomic(BE *be, const IRBlock *ir, int i) {
 
 static int emit_op(BE *be, const IRBlock *ir, int i);
 
+static int stack_access(const IROp *o) {
+    return o->a == VREG_SP && o->op >= IRO_LD && o->op <= IRO_STV;
+}
+
+/* Until SP changes, several independent accesses can share one translation.
+ * Require a single readable, writable page so no COW write can replace its
+ * backing during the block. Misses exit before the first guest instruction. */
+static unsigned stack_span(BE *be, const IRBlock *ir) {
+    int count = 0, i = 0;
+    s64 lo = INT64_MAX, hi = INT64_MIN;
+    for (; i < ir->n; ++i) {
+        const IROp *o = &ir->ops[i];
+        if (o->dst == VREG_SP || o->op == IRO_CALL1 || o->op == IRO_CPUST) break;
+        if (!stack_access(o)) continue;
+        s64 a = (s64)o->imm, b = a + (1 << o->cc);
+        if (a < lo) lo = a;
+        if (b > hi) hi = b;
+        /* Consecutive scalar operations already share a probe. */
+        if (!i || o->op >= IRO_LDV || ir->ops[i - 1].op != o->op || ir->ops[i - 1].a != VREG_SP)
+            ++count;
+    }
+    if (count < 3 || hi - lo > 192) return 0;
+    be->stack_lo = lo;
+    be->stack_end = i;
+    return (unsigned)(hi - lo);
+}
+
+static void emit_stack(BE *be, const IROp *o) {
+    Emit *e = be->e;
+    unsigned addr = 23, d = (unsigned)((s64)o->imm - be->stack_lo);
+    unsigned szl = o->cc, op;
+    if (d & ((1u << szl) - 1)) {
+        enc_addsub_imm(e, 0, 17, addr, d);
+        addr = 17;
+        d = 0;
+    }
+    if (o->op == IRO_LDV || o->op == IRO_STV) {
+        unsigned vn = MDESC_RT(o->aux);
+        int load = o->op == IRO_LDV;
+        int hv = load ? vra_def(be, vn) : vra_use(be, vn);
+        op = enc_ldst0(szl & 3, load, hv, addr) | 0x04000000u | (szl == 4 ? 0x00800000u : 0);
+    } else {
+        int rt = o->op == IRO_LD ? ra_def(be, o->dst) : ra_use(be, o->b);
+        op = enc_ldst0(szl, access_op(o), rt, addr);
+    }
+    ei(e, op | ((d >> szl) << 10));
+}
+
 int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBlock *ir) {
     /* ir->n is bounded by IR_MAX_OPS and includes a terminal branch. */
     DeferredExit exits[ir->n];
@@ -1915,6 +1966,17 @@ int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBl
      * quantum. Restore the PC on the exit path because direct jumps skip it. */
     ei(e, enc_cmp(REG_COUNT, REG_LIMIT));
     u8 *cold = bcond_fwd(e, 2);  /* b.hs */
+    u8 *read_miss = NULL, *write_miss = NULL;
+    unsigned span = b->split_stack ? 0 : stack_span(&be, ir);
+    if (span) {
+        ei(e, enc_ldr(3, 3, 28, OFF_SP));
+        unsigned va = data_address(e, 3, be.stack_lo);
+        read_miss = probe_data(e, 1, va, span);
+        ei(e, enc_ldr(3, 0, 17, offsetof(FastPage, write_tag)));
+        ei(e, 0xca703000u);                       /* eon x0, x0, x16, lsr #12 */
+        write_miss = cbnz_fwd(e, 1, 0);
+        ei(e, enc_addr(23, 2, va));
+    }
 
     for (int i = 0; i < ir->n && !e->overflow; )
         i += emit_op(&be, ir, i);
@@ -1925,6 +1987,8 @@ int be_emit_block(Emit *e, Emit *slow, JitEnv *env, JBlock *b, const struct IRBl
      * blocks inline when the nearby cold area runs low. */
     be.e = slow;
     fwd_here(slow, cold);
+    fwd_here(slow, read_miss);
+    fwd_here(slow, write_miss);
     guest_address(&be, 16, b->pc);
     b_to(slow, env->save_pc_rx);
     for (DeferredExit *m = exits; m != be.next_exit && !be.e->overflow; ++m) {
@@ -1958,6 +2022,10 @@ static int emit_op(BE *be, const IRBlock *ir, int i) {
     Emit *e = be->e;
     const IROp *o = &ir->ops[i];
     int w = o->w;
+    if (i < be->stack_end && stack_access(o)) {
+        emit_stack(be, o);
+        return 1;
+    }
 
     switch (o->op) {
         case IRO_NOP:

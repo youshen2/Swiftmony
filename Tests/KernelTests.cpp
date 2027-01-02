@@ -167,7 +167,10 @@ static void chainedPages(const char *firmware) {
     u32 guards[] = {0xb1000123, 0x54000080, 0x91000863, 0x36080049, 0xf1000463, 0xd4000001};
     // ldp w4,w5,[x9] / ldpsw x6,x7,[x9] / ldrsh x3,[x9,#2] / ldrsb w9,[x9] / ldrsw x10,[x10] / svc
     u32 extend[] = {0x29401524, 0x69401d26, 0x79800523, 0x39c00129, 0xb980014a, 0xd4000001};
+    // ldp x4,x5,[sp] / add x6,x4,x5 / str x6,[sp,#16] / ldr x4,[sp,#8] / add sp,sp,#16 / ldr x7,[sp] / svc
+    u32 stack[] = {0xa94017e4, 0x8b050086, 0xf9000be6, 0xf94007e4, 0x910043ff, 0xf94003e7, 0xd4000001};
     File::Bytes bytes(pageSize * 2);
+    memcpy(bytes.data() + 224, stack, sizeof stack);
     memcpy(bytes.data() + 192, extend, sizeof extend);
     memcpy(bytes.data() + 128, guards, sizeof guards);
     memcpy(bytes.data() + 160, guards, sizeof guards);
@@ -216,9 +219,19 @@ static void chainedPages(const char *firmware) {
         assert(p.cpu.x[3] == 0xffffffffffff8001 && p.cpu.x[9] == 0xffffff80);
         assert(p.cpu.x[10] == 0xffffffff80010080);
     }
+    u64 words[] = {123, 456};
+    // The same stack accesses fit one writable page, then span two pages.
+    // The final load uses the updated SP in both cases.
+    for (int i = 0; i < 9; ++i) {
+        u64 base = Guest::buffer + (i == 8 ? pageSize - 16 : 0);
+        p.put(base, words, sizeof words);
+        p.cpu.sp_el[0] = base;
+        p.cpu.pc = pc + 224;
+        p.runSlice();
+        assert(p.cpu.sp_el[0] == base + 16 && p.cpu.x[4] == 456 && p.cpu.x[7] == 579);
+    }
     // Warm both execution paths, then fault only the second half of a pair.
     // The fault identifies the start of the access, and LDP commits neither register.
-    u64 words[] = {123, 456};
     p.put(Guest::buffer, words, sizeof words);
     for (int i = 0; i < 8; ++i) {
         p.cpu.pc = pc + 64;

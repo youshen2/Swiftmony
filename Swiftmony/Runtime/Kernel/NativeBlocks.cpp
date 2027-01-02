@@ -203,9 +203,9 @@ struct NativeBlocks::Cache {
     }
     ~Cache() { munmap(memory, capacity); }
 
-    const u8 *emit(const IRBlock *block, u64 pc, const u32 *targets = nullptr) {
+    const u8 *emit(const IRBlock *block, u64 pc, const u32 *targets = nullptr, bool splitStack = false) {
         if (__builtin_available(iOS 17.4, macOS 11.4, *)) {
-            Emission job{{next, next, next + reserve, 0}, cold, &env, {pc, next, targets}, block};
+            Emission job{{next, next, next + reserve, 0}, cold, &env, {pc, next, targets, splitStack}, block};
             pending = &job;
             int result = pthread_jit_write_with_callback_np(generate, nullptr);
             pending = nullptr;
@@ -248,20 +248,20 @@ struct NativeBlocks::Cache {
     }
 
     const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm, PDEnt *decoded,
-                     BranchHistory *&history) {
+                     BranchHistory *&history, bool splitStack = false) {
         u64 base = down(pc);
         u64 hash = imagePage * 0x9e3779b97f4a7c15ULL;
         auto &pair = pages[hash >> (64 - indexBits)];
         auto *page = pair.find(imagePage);
         auto index = (pc - base) / 4;
         auto offset = page ? page->entries[index] : 0;
-        if (!offset) {
+        if (!offset || splitStack) {
             auto &sample = samples[hash >> (63 - indexBits)];
             if (sample.hash != hash)
                 sample = {hash};
             history = &sample.history;
             auto &heat = sample.heat[index];
-            if (heat >= 6 || ++heat < 6)
+            if (!splitStack && (heat >= 6 || ++heat < 6))
                 return nullptr;
             if (memory + (segment + 1) * segmentSize - next < reserve + coldSize)
                 advance();
@@ -271,7 +271,7 @@ struct NativeBlocks::Cache {
             }
             const auto *targets = page ? page->entries.data() : nullptr;
             jit_fe_block(code, pc, &ir, decoded, JIT_MAX_BLOCK_INSNS, targets, history);
-            auto entry = emit(&ir, pc, targets);
+            auto entry = emit(&ir, pc, targets, splitStack);
             if (!entry)
                 return nullptr;
             heat = 0;
@@ -312,7 +312,17 @@ u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u
         env.itlb = cpu.m->vm->executable.data();
         env.limit = limit;
         cpu.m->native = &env;
+        auto before = cpu.icount;
         u32 word = env.enter(&env, entry);
+        // A rejected stack guard exits before the first instruction. Replace
+        // this entry with individually checked accesses, so a frame crossing
+        // a page boundary stays native on subsequent calls.
+        if (!word && before == cpu.icount && before < limit && !cpu.m->exception) {
+            auto retry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded, history, true);
+            if (!retry)
+                return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, env.dtlb, nullptr);
+            word = env.enter(&env, retry);
+        }
         if (word) {
             cpu.cur_insn_pc = cpu.pc - 4;
             pd_svc(&cpu, word);
