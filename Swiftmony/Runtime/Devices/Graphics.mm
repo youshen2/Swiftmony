@@ -544,6 +544,28 @@ File::Bytes input(Process &p, u64 address, u64 length) {
         throw std::out_of_range("graphics input");
     return bytes;
 }
+#if defined(SWIFTMONY_ANGLE)
+// Metal can transfer RGBA8 directly to a pack buffer. Seed the
+// transfer with the guest contents so clipped rows keep their old bytes.
+static bool readRGBA(GLint x, GLint y, GLsizei w, GLsizei h, File::Bytes &bytes) {
+    GLuint buffer = 0;
+    glGenBuffers(1, &buffer);
+    if (!buffer)
+        return false;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+    glBufferData(GL_PIXEL_PACK_BUFFER, bytes.size(), bytes.data(), GL_STREAM_READ);
+    glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    auto pixels = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes.size(), GL_MAP_READ_BIT);
+    bool copied = false;
+    if (pixels) {
+        memcpy(bytes.data(), pixels, bytes.size());
+        copied = glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    }
+    // The caller only enters with the guest pack buffer unbound.
+    glDeleteBuffers(1, &buffer);
+    return copied;
+}
+#endif
 int components(GLenum what) {
     switch (what) {
     case GL_COLOR_CLEAR_VALUE:
@@ -993,6 +1015,13 @@ u64 Context::execute(Process &p, Op op, const Word *a, Programs &programs) {
         } else if (read || sub)
             return reject();
         if (read) {
+#if defined(SWIFTMONY_ANGLE)
+            if (!offset && format == GL_RGBA && type == GL_UNSIGNED_BYTE && !bytes.empty() &&
+                bytes.size() == u64(w) * h * 4 && readRGBA(first, second, w, h, bytes)) {
+                write(6, bytes.data(), bytes.size());
+                break;
+            }
+#endif
             glReadPixels(first, second, w, h, format, type, data);
             if (!offset)
                 write(6, bytes.data(), bytes.size());
