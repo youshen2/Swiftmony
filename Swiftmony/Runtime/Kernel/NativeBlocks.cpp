@@ -260,7 +260,7 @@ struct NativeBlocks::Cache {
     }
 
     const u8 *lookup(u64 pc, const u8 *code, u64 imagePage, AddressSpace &vm, PDEnt *decoded,
-                     BranchHistory *&history, bool splitStack = false) {
+                     BranchHistory *&history, unsigned threshold, bool splitStack = false) {
         u64 base = down(pc);
         u64 hash = imagePage * 0x9e3779b97f4a7c15ULL;
         auto &bucket = pages[hash >> (64 - indexBits)];
@@ -273,7 +273,9 @@ struct NativeBlocks::Cache {
                 sample = {hash};
             history = &sample.history;
             auto &heat = sample.heat[index];
-            if (!splitStack && (heat >= 6 || ++heat < 6))
+            // Foreground gestures reuse a small set of paths. Compile on
+            // the second visit while keeping one-off boot code out of the cache.
+            if (!splitStack && (heat == UINT8_MAX || ++heat < threshold))
                 return nullptr;
             if (memory + (segment + 1) * segmentSize - next < reserve + coldSize)
                 advance();
@@ -284,8 +286,10 @@ struct NativeBlocks::Cache {
             const auto *targets = page ? page->entries.data() : nullptr;
             jit_fe_block(code, pc, &ir, decoded, JIT_MAX_BLOCK_INSNS, targets, history);
             auto entry = emit(&ir, pc, targets, splitStack);
-            if (!entry)
+            if (!entry) {
+                heat = UINT8_MAX;
                 return nullptr;
+            }
             heat = 0;
             if (!page) {
                 page = &bucket.acquire(imagePage);
@@ -318,9 +322,11 @@ NativeBlocks::NativeBlocks() {
     }
 }
 
-u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u64 limit) {
+u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u64 limit,
+                      bool interactive) {
     BranchHistory *history = nullptr;
-    if (const auto *entry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded, history)) {
+    unsigned threshold = interactive ? 2 : 6;
+    if (const auto *entry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded, history, threshold)) {
         auto &env = cache->env;
         env.c = &cpu;
         auto dtlb = cpu.m->vm->dtlb();
@@ -335,7 +341,7 @@ u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u
         // this entry with individually checked accesses, so a frame crossing
         // a page boundary stays native on subsequent calls.
         if (!word && before == cpu.icount && before < limit && !cpu.m->exception) {
-            auto retry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded, history, true);
+            auto retry = cache->lookup(cpu.pc, code, imagePage, *cpu.m->vm, decoded, history, threshold, true);
             if (!retry)
                 return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, dtlb, nullptr, false);
             word = env.enter(&env, retry);
@@ -357,7 +363,7 @@ u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64 imagePage, u
 #else
 struct NativeBlocks::Cache {};
 NativeBlocks::NativeBlocks() = default;
-u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64, u64 limit) {
+u32 NativeBlocks::run(CPU &cpu, PDEnt *decoded, const u8 *code, u64, u64 limit, bool) {
     return pd_run(&cpu, decoded, code, &cpu.m->exception, limit, cpu.m->vm->dtlb(), nullptr, false);
 }
 #endif

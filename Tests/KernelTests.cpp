@@ -172,6 +172,8 @@ static void executableImages(const char *firmware) {
         p.vm->install(alias, {alias + pageSize, Read | Execute, false, image, 0, "/system/test"});
         auto &slot = p.vm->executable[(pc >> 12) % p.vm->executable.size()];
         assert(!slot.first.targets && !slot.second.targets);
+        bool foreground = value == 42;
+        p.group->clientUntil = foreground ? p.now() + 1000000 : 0;
         for (int i = 0; i < 16; ++i) {
             auto base = (i & 2) ? alias : pc;
             auto entry = base + (i % 2) * 32;
@@ -179,7 +181,11 @@ static void executableImages(const char *firmware) {
             p.cpu.x[8] = 124; // sched_yield
             p.cpu.x[9] = 0;
             auto before = p.cpu.icount;
-            p.runSlice();
+            // The first visit can predate the gesture. Only the rendering
+            // client should compile the shared block on its second visit.
+            p.runSlice(i == 2);
+            if (i == 2 && g.kernel.nativeBlocks.enabled())
+                assert(bool(slot.first.targets) == foreground);
             assert(p.cpu.icount == before + 5 && p.cpu.x[10] == entry && p.cpu.x[11] == base + pageSize);
             assert(p.cpu.x[9] == value && p.cpu.x[30] == entry + 16 && p.cpu.pc == entry + (i % 2 ? 24 : 20));
         }

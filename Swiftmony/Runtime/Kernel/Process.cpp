@@ -234,6 +234,7 @@ void Process::runSlice(bool interactive) {
     yielded = false;
     fpcr_host_sync(cpu.fpcr);
     u64 limit = cpu.icount + quantum(interactive);
+    bool foreground = interactive && rendering();
     while (!exited && wait == Wait::None && cpu.icount < limit && !yielded) {
         if (interrupted && cpu.pc == signalReturnPC) {
             auto count = cpu.icount;
@@ -252,7 +253,8 @@ void Process::runSlice(bool interactive) {
             // Shared writable files can change their backing address on a store.
             const auto &slot = vm->cache[vm->index(base)];
             if (slot.imagePage && !cpu.fpcr && kernel->nativeBlocks.enabled()) {
-                insn = kernel->nativeBlocks.run(cpu, kernel->decoded.get(), code, slot.imagePage, limit);
+                insn = kernel->nativeBlocks.run(cpu, kernel->decoded.get(), code, slot.imagePage, limit,
+                                                foreground);
             } else if (slot.stableCode()) {
                 insn = pd_run(&cpu, kernel->decoded.get(), code, &exception, limit, vm->dtlb(), nullptr,
                               !kernel->nativeBlocks.enabled());
