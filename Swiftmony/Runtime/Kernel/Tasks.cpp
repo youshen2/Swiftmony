@@ -412,7 +412,7 @@ bool Process::deliverSignal() {
     cpu.x[0] = sig;
     cpu.x[1] = stack;
     cpu.x[2] = stack + 128;
-    cpu.x[30] = 0xffff0000;
+    cpu.x[30] = signalReturnPC;
     cpu.pc = action.handler;
     return true;
 }

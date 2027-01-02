@@ -23,6 +23,16 @@ void *mem_host_ptr(CPU *c, u64 addr, unsigned len, AccType type) {
         return nullptr;
     return c->m->pointer(addr, (1 << type));
 }
+const u8 *mem_cached_code(CPU *c, u64 pc) {
+    if ((pc & 3) || pc == signalReturnPC)
+        return nullptr;
+    auto base = down(pc);
+    auto &vm = *c->m->vm;
+    const auto &slot = vm.cache[vm.index(base)];
+    if (!base || slot.base != base || !(slot.protection & Execute) || !slot.stableCode())
+        return nullptr;
+    return slot.page;
+}
 static bool accessBytes(CPU *c, u64 addr, void *data, unsigned n, bool store) {
     // Scalar and vector loads normally stay within one guest page. Keep the
     // split-page transfer for the unaligned case at a mapping boundary.

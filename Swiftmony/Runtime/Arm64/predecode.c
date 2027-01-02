@@ -626,10 +626,10 @@ static inline bool pd_write128(CPU *c, DataTLB dtlb, u64 va, const V128 *value) 
  * every handler gives each one its own branch-predictor slot that learns the
  * guest's instruction sequencing; a single shared switch site mispredicts
  * nearly every dispatch. pd_run executes instructions back-to-back and
- * returns to the scheduler on exception, page change or quantum end. */
+ * returns on exception, instruction cache miss or quantum end. */
 u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 limit,
-           DataTLB dtlb, BranchHistory *history) {
-    const u64 fetchPageBase = c->pc & ~4095ULL;
+           DataTLB dtlb, BranchHistory *history, bool followPages) {
+    u64 fetchPageBase = c->pc & ~4095ULL;
     PDEnt *slots = pd_page(cache, fetchPageBase);
     /* Range default + per-id overrides: the override is the point. */
 #pragma GCC diagnostic push
@@ -1689,6 +1689,17 @@ fault:
     pc = current;
     ++count;
 done:
+    /* Keep the register state local on a cross-page hit. Misalignment and
+     * the signal return trampoline must go back through the scheduler. */
+    if (followPages && count < limit && !*exception) {
+        const u8 *next = mem_cached_code(c, pc);
+        if (next) {
+            page = next;
+            fetchPageBase = pc & ~4095ULL;
+            slots = pd_page(cache, fetchPageBase);
+            DISPATCH;
+        }
+    }
     c->cur_insn_pc = current;
     c->pc = pc;
     c->icount = count;

@@ -15,6 +15,7 @@ void fpcr_host_sync(u32);
 #include <vector>
 
 constexpr int Read = 1, Write = 2, Execute = 4;
+constexpr u64 signalReturnPC = 0xffff0000;
 
 // Virtual ranges are cheap, even when the runtime reserves several GiB for a heap.
 // Only modified private pages consume RAM. A fork shares them until the first write.
@@ -56,6 +57,8 @@ struct AddressSpace {
         u8 *page;
         Storage *file;
         u64 imagePage = 0;
+        // Writable pages may be copied and shared files may resize on a store.
+        bool stableCode() const { return !writable && !file; }
     };
     std::vector<Translation> cache, alternate;
     std::vector<FastSet> fast;

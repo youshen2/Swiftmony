@@ -150,11 +150,10 @@ typedef struct BranchHistory {
     u64 fallthrough[16];
 } BranchHistory;
 
-/* Execute on a single immutable 4 KiB page. Return the last instruction for
- * diagnostics on exception. Guest writes and syscalls cannot invalidate a
- * cached fetch pointer before the scheduler regains control. */
+/* Follow cached executable pages only outside single-page JIT sampling.
+ * A miss, quantum end or exception returns the last instruction. */
 u32 pd_run(CPU *c, PDEnt *cache, const u8 *page, const unsigned *exception, u64 limit,
-           DataTLB dtlb, BranchHistory *history);
+           DataTLB dtlb, BranchHistory *history, bool followPages);
 
 /* Classify one instruction word into a PDEnt (dense op id + pre-extracted
  * operands; PD_GENERIC when unrecognized). Also the JIT frontend's decoder. */

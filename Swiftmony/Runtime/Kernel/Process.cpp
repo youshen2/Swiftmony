@@ -235,7 +235,7 @@ void Process::runSlice(bool interactive) {
     fpcr_host_sync(cpu.fpcr);
     u64 limit = cpu.icount + quantum(interactive);
     while (!exited && wait == Wait::None && cpu.icount < limit && !yielded) {
-        if (interrupted && cpu.pc == 0xffff0000) {
+        if (interrupted && cpu.pc == signalReturnPC) {
             auto count = cpu.icount;
             cpu = *interrupted;
             cpu.icount = count;
@@ -253,8 +253,9 @@ void Process::runSlice(bool interactive) {
             const auto &slot = vm->cache[vm->index(base)];
             if (slot.imagePage && !cpu.fpcr && kernel->nativeBlocks.enabled()) {
                 insn = kernel->nativeBlocks.run(cpu, kernel->decoded.get(), code, slot.imagePage, limit);
-            } else if (!slot.writable && !slot.file) {
-                insn = pd_run(&cpu, kernel->decoded.get(), code, &exception, limit, vm->dtlb(), nullptr);
+            } else if (slot.stableCode()) {
+                insn = pd_run(&cpu, kernel->decoded.get(), code, &exception, limit, vm->dtlb(), nullptr,
+                              !kernel->nativeBlocks.enabled());
             } else {
                 memcpy(&insn, code + (cpu.pc - base), 4);
                 cpu.pc += 4;

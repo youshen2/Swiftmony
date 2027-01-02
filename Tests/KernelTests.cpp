@@ -125,7 +125,7 @@ static void interpreterState(const char *firmware) {
     p.cpu.pc = 0x20000;
     auto run = [&](u64 limit) {
         pd_run(&p.cpu, g.kernel.decoded.get(), reinterpret_cast<const u8 *>(code), &p.exception, limit,
-               p.vm->dtlb(), nullptr);
+               p.vm->dtlb(), nullptr, false);
     };
     run(5);
     assert(!p.exception && p.cpu.x[3] == 1 && p.cpu.pc == 0x20014 && p.cpu.icount == 5);
@@ -212,6 +212,22 @@ static void chainedPages(const char *firmware) {
     auto image = std::make_shared<Storage>(std::move(bytes), true);
     p.vm->install(pc, {pc + 2 * pageSize, Read | Execute, false, image, 0, "/system/test"});
     p.map(Guest::buffer + pageSize, pageSize, Read | Write);
+    // An interpreter slice may follow a cached page through a back edge,
+    // but must stop at the branch if the target loses execute permission.
+    auto interpret = [&] {
+        p.cpu.pc = pc;
+        p.cpu.x[0] = 2;
+        p.cpu.x[4] = Guest::buffer;
+        pd_run(&p.cpu, g.kernel.decoded.get(), p.pointer(pc, Execute), &p.exception,
+               p.cpu.icount + 6, p.vm->dtlb(), nullptr, true);
+    };
+    assert(p.pointer(pc + pageSize, Execute));
+    interpret();
+    assert(p.cpu.pc == pc && p.cpu.icount == 6 && p.get<u64>(Guest::buffer) == 2);
+    assert(p.vm->protect(pc + pageSize, pc + 2 * pageSize, Read));
+    interpret();
+    assert(p.cpu.pc == pc + pageSize && p.cpu.icount == 9);
+    assert(p.vm->protect(pc + pageSize, pc + 2 * pageSize, Read | Execute));
     // Reuse the same native blocks after growing the renderer's table.
     constexpr u64 high = Guest::buffer + A64_DTLB_ENTRIES * pageSize;
     p.map(high, pageSize, Read | Write);
