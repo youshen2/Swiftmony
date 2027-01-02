@@ -6,6 +6,7 @@
 #include <bit>
 #include <type_traits>
 #include <utility>
+#include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
 #define GL_SILENCE_DEPRECATION
 #define GLES_SILENCE_DEPRECATION
@@ -101,6 +102,16 @@ struct MetalDisplay {
     }
 };
 #endif
+
+// Program binaries contain driver-private data. Only reload bytes exported
+// by this process, including programs shared across its graphics contexts.
+using ProgramDigest = std::array<u8, CC_SHA256_DIGEST_LENGTH>;
+using Programs = std::set<std::pair<GLenum, ProgramDigest>>;
+ProgramDigest programDigest(const File::Bytes &binary) {
+    ProgramDigest digest;
+    CC_SHA256(binary.data(), (CC_LONG)binary.size(), digest.data());
+    return digest;
+}
 
 struct Context {
 #if TARGET_OS_OSX
@@ -224,7 +235,7 @@ struct Context {
         }
         return true;
     }
-    u64 execute(Process &p, Op op, const Word *a);
+    u64 execute(Process &p, Op op, const Word *a, Programs &programs);
     bool swap(Process &p, u64 surface, Image image);
     bool import(Process &p, GLenum target, Image image);
     void bindTexture(GLenum target, GLuint id);
@@ -492,7 +503,7 @@ int components(GLenum what) {
         return 1;
     }
 }
-u64 Context::execute(Process &p, Op op, const Word *a) {
+u64 Context::execute(Process &p, Op op, const Word *a, Programs &programs) {
     auto output = [&]<typename T>(int index, const T &value) {
         if (a[index])
             p.put(a[index], &value, sizeof value);
@@ -585,6 +596,30 @@ u64 Context::execute(Process &p, Op op, const Word *a) {
         glGetProgramiv(first, second, values.data());
         output(2, values[0]);
         break;
+    case Op::glGetProgramBinary: {
+        if (second > limit)
+            return reject(GL_INVALID_VALUE);
+        File::Bytes binary(second);
+        GLenum format = 0;
+        glGetProgramBinary(first, second, &n, &format, binary.data());
+        if (n > 0) {
+            binary.resize(n);
+            programs.emplace(format, programDigest(binary));
+            output(2, n);
+            output(3, format);
+            write(4, binary.data(), binary.size());
+        }
+        break;
+    }
+    case Op::glProgramBinary: {
+        if (a[3] > limit)
+            return reject(GL_INVALID_VALUE);
+        auto binary = input(p, a[2], a[3]);
+        if (!programs.contains({second, programDigest(binary)}))
+            return reject();
+        glProgramBinary(first, second, binary.data(), (GLsizei)binary.size());
+        break;
+    }
     case Op::glGetShaderiv:
         glGetShaderiv(first, second, &i);
         output(2, i);
@@ -1023,6 +1058,7 @@ u64 Context::execute(Process &p, Op op, const Word *a) {
 struct Graphics {
     u32 next = 1;
     std::map<u32, Context> contexts;
+    Programs programs;
     u64 command(Process &p, Op op, const Word *a) {
         if (op == Op::CreateContext) {
             auto shared = contexts.find((u32)a[0]);
@@ -1073,7 +1109,7 @@ struct Graphics {
         auto it = contexts.find(p.graphicsContext);
         if (it == contexts.end() || !it->second.activate())
             return 0;
-        return it->second.execute(p, op, a);
+        return it->second.execute(p, op, a, programs);
     }
 };
 s64 Process::graphicsCall(u32 request, u64 address) {
