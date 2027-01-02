@@ -111,6 +111,28 @@ static void contacts(const char *firmware) {
         assert(frames == 5 && pressed == std::vector<int>({1, 0}));
     }
     assert(!p.deferForInput(tick) && !worker.deferForInput(tick));
+
+    // A held move is delivered on its own deadline. Release flushes the final
+    // position even if it arrives before the next scan.
+    auto touch = [&](float x, bool down = true) {
+        sm_device_touch(&g.device, x, 0.5f, down);
+        g.kernel.deliverInput();
+    };
+    touch(0);
+    touch(0.25f);
+    touch(0.5f);
+    assert(g.device.contacts[0].x == 0 && g.device.inputDeadline() > p.now());
+    g.kernel.elapsed += g.device.inputDeadline() - p.now();
+    g.kernel.deliverInput();
+    touch(1);
+    touch(0, false);
+    std::vector<int> positions;
+    for (auto e : events(g, fd))
+        if (e.type == 3 && e.code == 53)
+            positions.push_back(e.value);
+    int last = SMDevice::mode.width - 1;
+    assert(positions == std::vector<int>({0, last / 2, last}));
+    assert(g.device.inputDeadline() == UINT64_MAX && !g.device.touching);
 }
 
 // libinput waits for reports and /dev/input hotplug in the same set.

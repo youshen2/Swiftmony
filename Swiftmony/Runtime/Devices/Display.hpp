@@ -2,6 +2,7 @@
 #include "../Bridge.h"
 #include "../../../Drivers/DisplayABI.hpp"
 #include "../Filesystem/Storage.hpp"
+#include <algorithm>
 #include <deque>
 #include <atomic>
 #include <array>
@@ -48,6 +49,11 @@ struct SMDevice {
     struct Contact {
         int id = -1, x = 0, y = 0;
     };
+    std::optional<Input> pendingMove;
+    uint64_t moveAt = 0;
+    uint64_t inputDeadline() const {
+        return pendingMove ? std::min(moveAt, textDeadline()) : textDeadline();
+    }
     std::array<Contact, SMMaxTouches> contacts;
     int currentSlot = 0, primarySlot = 0, nextContact = 0, touching = 0;
     std::bitset<0x115> pressed;

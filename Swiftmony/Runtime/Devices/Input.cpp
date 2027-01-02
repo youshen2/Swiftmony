@@ -134,6 +134,14 @@ void Kernel::deliverInput() {
         battery.swap(d.battery);
         d.inputReady = false;
     }
+    // Flush the last position before a release, a second finger or a key.
+    // A newer sample of the same contact can replace it directly.
+    if (d.pendingMove) {
+        if (items.empty() || items.front().kind != SMDevice::Input::Touch ||
+            !items.front().down || items.front().code != d.pendingMove->code)
+            items.push_front(*d.pendingMove);
+        d.pendingMove.reset();
+    }
     auto &root = *tasks.begin()->second;
     auto &fs = *root.scratch;
     auto connect = [&](int index, bool attached) {
@@ -240,6 +248,15 @@ void Kernel::deliverInput() {
             start = contact.id < 0;
             if (start && !item.down)
                 continue;
+            // One host refresh can span only a fraction of a guest refresh.
+            // Keep the newest single-finger move until the next guest scan.
+            if (item.down && (start ? !d.touching : d.touching == 1)) {
+                if (!start && items.empty() && now() < d.moveAt) {
+                    d.pendingMove = item;
+                    continue;
+                }
+                d.moveAt = now() + 1'000'000'000 / SMDevice::mode.frequency;
+            }
             d.currentSlot = item.code;
             if (start) {
                 contact.id = d.nextContact = (d.nextContact + 1) & 65535;
