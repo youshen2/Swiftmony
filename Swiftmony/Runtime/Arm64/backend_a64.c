@@ -1001,11 +1001,9 @@ static u32 enc_stq(unsigned qt, unsigned rn, unsigned off) {   /* STR Qt */
 }
 
 /* ---- guest V-register cache ----
- * Block-local LRU cache of guest V registers in host v18-v29. The replay
- * path fetches operands with vop_src (a 16B register move from the cached
- * copy) and commits the replayed
- * result from v2 with vop_dst; the GPR-composed recipes (MOVI/FMOVI/
- * FMOVG) spill the named registers and run unchanged. All pool registers
+ * The block-local LRU keeps guest registers in v18-v29. Simple instructions
+ * name these directly. Sequences with a helper exit use scratch operands
+ * until the result can commit (vop_src / vop_dst). All pool registers
  * are caller-saved, so helper-calling slow paths store the dirty set and
  * reload every mapped register (slow_store_dirty / slow_reload_clobbered
  * carry both files). */
@@ -1723,9 +1721,8 @@ static void emit_vop(BE *be, const IROp *o) {
              * VC_F1 is the sole self-counted class reaching this point;
              * the rest have their own cases above, which count there. */
             if (vop_self_counted(vclass, insn)) icount_add(be, 1);
-            /* Renumber-and-replay. Vector sources -> v0 (Rn), v1 (Rm);
-             * Vd preloaded into the result reg v2 for the read-modify
-             * forms (BSL/BIT/BIF, INS). GPR-linked forms use x16. */
+            /* Replay in the cached registers. Use all sources before mapping
+             * the destination so an alias sees its original value. */
             unsigned opc3 = (insn >> 11) & 0x1f;
             int has_rm = (vclass == VC_BITW || vclass == VC_INT3 || vclass == VC_SAT3 ||
                           vclass == VC_CM3 || vclass == VC_MINMAX ||
@@ -1761,53 +1758,29 @@ static void emit_vop(BE *be, const IROp *o) {
                            !((insn >> 29) & 1) &&
                            (((insn >> 11) & 0xf) == 5 ||   /* SMOV */
                             ((insn >> 11) & 0xf) == 7));   /* UMOV */
-            (void)opc3;
 
             if (vclass == VC_FCSEL) flags_to_host(be);
             if (vclass == VC_FCCMP) flags_to_host(be);   /* reads + writes */
             if (vclass == VC_FCMP) materialize_flags(be);   /* fcmp clobbers */
-            u32 w = insn & ~0x1Fu;               /* clear Rd */
-            if (gpr_dst) {
-                /* A conversion to ZR can still raise FPSR exceptions. */
-                if (o->dst == VREG_ZERO && vclass != VC_CVTFI) break;
-                vop_src(be, 0, rn);
-                w = (w & ~(0x1Fu << 5)) | (0u << 5) | 16;    /* Rn=v0, Rd=x16 */
-                ei(e, w);
-                if (o->dst == VREG_ZERO) break;
-                int hd = ra_def(be, o->dst);
-                ei(e, enc_mov(1, (unsigned)hd, 16));
-                break;
+            /* Converting to ZR can still set FPSR bits. */
+            if (gpr_dst && o->dst == VREG_ZERO && vclass != VC_CVTFI) break;
+
+            unsigned n = gpr_src ? ra_use_zr(be, o->a) : vra_use(be, rn);
+            u32 w = (insn & ~(31u << 5)) | (n << 5);
+            if (has_rm) {
+                unsigned m = vra_use(be, rm);
+                w = (w & ~(31u << 16)) | (m << 16);
             }
-            if (gpr_src) {
-                int hsrc = ra_use(be, o->a);
-                ei(e, enc_mov(1, 16, (unsigned)hsrc));
-                w = (w & ~(0x1Fu << 5)) | (16u << 5) | 2;    /* Rn=x16, Rd=v2 */
-                if (reads_rd)                    /* INS (general) */
-                    vop_src(be, 2, rd);
-                ei(e, w);
-                vop_dst(be, 2, rd);
-                break;
-            }
-            /* vector-only (or FCMP, which writes NZCV instead of Vd) */
-            vop_src(be, 0, rn);
-            if (has_rm) vop_src(be, 1, rm);
-            if (reads_rd) vop_src(be, 2, rd);
-            w = (w & ~((0x1Fu << 5) | (0x1Fu << 16))) | (0u << 5) | 2;
-            if (has_rm) w |= 1u << 16;
-            else        w |= (insn & (0x1Fu << 16));   /* keep imm fields */
-            if (vclass == VC_SHIFTI || vclass == VC_SSHIFTI)
-                /* bits 22:16 are immh:immb */
-                w = (insn & ~((0x1Fu << 5) | 0x1Fu)) | (0u << 5) | 2;
             if (vclass == VC_FCMP || vclass == VC_FCCMP) {
-                w = (insn & ~((0x1Fu << 5) | (0x1Fu << 16))) | (0u << 5);
-                if (vclass == VC_FCCMP || !((insn >> 3) & 1))
-                    w |= 1u << 16;               /* Rm=v1 */
-                ei(e, w);                        /* host NZCV = result */
+                ei(e, w);                        /* low bits encode NZCV or the compare form */
                 ei(e, 0xD53B4200u | 16);         /* mrs x16, nzcv */
                 ei(e, enc_str(2, 16, 28, (unsigned)OFF_NZCV));
                 be->fl = FL_MEM;
                 break;
             }
+            if (reads_rd) vra_use(be, rd);
+            unsigned d = gpr_dst ? ra_def(be, o->dst) : vra_def(be, rd);
+            w = (w & ~31u) | d;
             if (vclass == VC_SATN || vclass == VC_SAT3) {
                 /* Accumulate only this instruction's QC bit in the guest. */
                 ei(e, 0xd53b4431u);              /* mrs x17, fpsr */
@@ -1821,7 +1794,6 @@ static void emit_vop(BE *be, const IROp *o) {
             } else {
                 ei(e, w);
             }
-            vop_dst(be, 2, rd);
             break;
         }
     }
