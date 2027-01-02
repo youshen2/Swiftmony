@@ -652,7 +652,7 @@ static inline u64 pd_extend_reg(u64 v, unsigned option, unsigned shift) {
 
 /* The scheduler holds this page table for the duration of pd_run. Misses,
  * including split accesses, use the regular fault-aware helpers. */
-static inline void *pd_pointer(DataTLB dtlb, u64 va, unsigned size, bool write) {
+static inline void *pd_pointer(DataTLB dtlb, u64 va, u64 size, bool write) {
     const FastSet *set = &dtlb.sets[(va >> 12) & dtlb.mask];
     u64 tag = ~((va + size - 1) >> 12);
     const FastPage *page = &set->first;
