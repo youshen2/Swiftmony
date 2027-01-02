@@ -160,7 +160,17 @@ void cpu_dump(CPU *c);
 void exec_a64(CPU *c, u32 insn);
 
 /* Condition code evaluation (cond 0..15) using current NZCV. */
-bool cond_holds(CPU *c, unsigned cond);
+static inline bool cond_holds(const CPU *c, unsigned cond) {
+    // Bit i is the result for NZCV = i. In each pair the odd condition
+    // inverts the even one, except AL and NV which both always hold.
+    static const u16 masks[] = {
+        0xf0f0, 0x0f0f, 0xcccc, 0x3333, // EQ, NE, CS, CC
+        0xff00, 0x00ff, 0xaaaa, 0x5555, // MI, PL, VS, VC
+        0x0c0c, 0xf3f3, 0xaa55, 0x55aa, // HI, LS, GE, LT
+        0x0a05, 0xf5fa, 0xffff, 0xffff, // GT, LE, AL, NV
+    };
+    return (masks[cond & 15] >> (c->nzcv >> 28)) & 1;
+}
 
 /* Global trace flags (set from CLI). */
 extern int g_trace;        /* per-instruction trace */

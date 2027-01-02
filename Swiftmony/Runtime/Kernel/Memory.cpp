@@ -70,44 +70,6 @@ bool mem_read128(CPU *c, u64 addr, V128 *out) { return accessBytes(c, addr, out,
 bool mem_write128(CPU *c, u64 addr, const V128 *value) {
     return accessBytes(c, addr, const_cast<V128 *>(value), 16, true);
 }
-
-// From arm64emu-user src/core/cpu.c, Copyright 2026 Sylirre (Apache-2.0).
-bool cond_holds(CPU *c, unsigned cond) {
-    bool N = (c->nzcv & PS_N) != 0;
-    bool Z = (c->nzcv & PS_Z) != 0;
-    bool C = (c->nzcv & PS_C) != 0;
-    bool V = (c->nzcv & PS_V) != 0;
-    bool r;
-    switch (cond >> 1) {
-    case 0:
-        r = Z;
-        break; /* EQ/NE */
-    case 1:
-        r = C;
-        break; /* CS/CC */
-    case 2:
-        r = N;
-        break; /* MI/PL */
-    case 3:
-        r = V;
-        break; /* VS/VC */
-    case 4:
-        r = C && !Z;
-        break; /* HI/LS */
-    case 5:
-        r = (N == V);
-        break; /* GE/LT */
-    case 6:
-        r = (N == V) && !Z;
-        break; /* GT/LE */
-    default:
-        r = true;
-        break; /* AL/NV */
-    }
-    if ((cond & 1) && cond != 0xf)
-        r = !r;
-    return r;
-}
 }
 
 void AddressSpace::split(u64 at) {
