@@ -18,7 +18,7 @@ typedef struct {
     uint8_t ipv4[4];
     bool linkUp, addressAssigned;
     bool jit, restoring, saving;
-    bool parameters, manager, graphics, display;
+    bool parameters, manager, graphics, metal, display;
     bool appSpawn, framework, bundles, bundleManager, account, windowManager, lockScreen, launcher,
         hasContent;
 } SMState;

@@ -26,6 +26,8 @@ python3 scripts/install-angle.py
 
 The script installs [ANGLE 2.1.28252](https://github.com/EdgeFirstAI/angle-package/releases/tag/v2.1.28252) and its matching headers under `build/angle`. It checks SHA-256 hashes and verifies the simulator frameworks before enabling them. Xcode embeds these frameworks only for iOS Simulator. The guest still renders GLES 3 commands at 720 × 1560. ANGLE runs them through Metal and transfers the result through a pixel buffer.
 
+Once the guest creates a graphics context, open **运行状态** (Status) and check **图形后端** (Graphics backend). With this setup it reads **Metal (ANGLE)**. **ARM64 执行方式** (ARM64 execution) shows whether the runtime is using JIT or the interpreter.
+
 For a clean checkout or a physical device, Xcode uses the built-in OpenGL ES implementation. To switch back in Simulator, delete `build/angle/Enabled.xcconfig`, reopen Xcode and choose **Product → Clean Build Folder** before rebuilding.
 
 ## Start a container

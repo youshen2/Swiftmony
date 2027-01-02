@@ -204,6 +204,9 @@ struct StartupView: View {
             }
             Section {
                 LabeledContent("ARM64 执行方式", value: state.jit ? "JIT" : "解释器")
+                if state.graphics {
+                    LabeledContent("图形后端", value: state.metal ? "Metal (ANGLE)" : "OpenGL ES")
+                }
                 if task != nil {
                     if state.hasContent { Toggle("性能悬浮窗", isOn: $showPerformance) }
                     LabeledContent("合成帧率", value: rates.frameRate)

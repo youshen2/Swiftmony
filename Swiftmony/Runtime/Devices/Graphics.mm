@@ -1041,6 +1041,9 @@ struct Graphics {
                 auto &device = *p.kernel->device;
                 std::lock_guard guard(device.lock);
                 device.state.graphics = true;
+#if defined(SWIFTMONY_ANGLE)
+                device.state.metal = true;
+#endif
             }
             return id;
         }
