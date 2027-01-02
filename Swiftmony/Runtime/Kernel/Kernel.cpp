@@ -231,6 +231,7 @@ void Kernel::run(std::unique_ptr<Process> root) {
         u64 next = now() + 10000000;
         u64 wall = clock(0), nextWall = UINT64_MAX;
         u64 roundStart = clock_gettime_nsec_np(CLOCK_MONOTONIC), resume = UINT64_MAX;
+        Process *deferred = nullptr;
         for (auto *ptr : round) {
             auto &p = *ptr;
             int tid = p.tid;
@@ -264,11 +265,14 @@ void Kernel::run(std::unique_ptr<Process> root) {
                         p.dispatch();
                 }
                 if (!p.exited && p.wait == Process::Wait::None) {
-                    // During interaction, give CPU-bound background threads
-                    // one slice per refresh. A new IPC dependency or priority
-                    // donation makes a deferred thread eligible immediately.
+                    // While a gesture is active, spread CPU-bound background
+                    // work over two refreshes. Remember the earliest eligible
+                    // thread so it can use spare time between frames.
                     if (p.deferForInput(roundStart)) {
-                        resume = std::min(resume, p.backgroundUntil);
+                        if (p.backgroundUntil < resume) {
+                            resume = p.backgroundUntil;
+                            deferred = &p;
+                        }
                         continue;
                     }
                     active = true;
@@ -278,7 +282,8 @@ void Kernel::run(std::unique_ptr<Process> root) {
                     activeCPU = &p;
                     p.runSlice();
                     activeCPU = nullptr;
-                    p.backgroundUntil = p.wait == Process::Wait::None && !p.yielded ? roundStart + period : 0;
+                    p.backgroundUntil =
+                        p.wait == Process::Wait::None && !p.yielded ? roundStart + 2 * period : 0;
                     instructions += p.cpu.icount - p.sliceStart;
                     // Time spent by the host interpreter must not expire guest watchdogs.
                     elapsed += p.sliceNanoseconds();
@@ -329,6 +334,13 @@ void Kernel::run(std::unique_ptr<Process> root) {
             u64 covered = std::min(next - now(), credit);
             credit -= covered;
             u64 wait = std::min({next - now() - covered, nextWall - wall, resume - tick});
+            // Give one thread the idle gap before the next wakeup, leaving
+            // short timer waits alone. The next round checks for input first.
+            constexpr u64 minGap = 140000; // roughly one native slice, in ns
+            if (deferred && wait > minGap) {
+                deferred->backgroundUntil = 0;
+                wait = 0;
+            }
             if (wait) {
                 std::unique_lock guard(device->lock);
                 if (device->inputChanged.wait_for(guard, std::chrono::nanoseconds(wait),
